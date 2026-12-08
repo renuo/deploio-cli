@@ -298,11 +298,23 @@ module Minitui
           left_pad = [padding / 2, 0].max
           right_pad = [padding - left_pad, 0].max
 
-          left_pad.times { buffer.set(x, y, BORDERS[:horizontal], style_hash); x += 1 }
-          title_str.each_char { |c| buffer.set(x, y, c, style_hash); x += 1 }
-          right_pad.times { buffer.set(x, y, BORDERS[:horizontal], style_hash); x += 1 }
+          left_pad.times {
+            buffer.set(x, y, BORDERS[:horizontal], style_hash)
+            x += 1
+          }
+          title_str.each_char { |c|
+            buffer.set(x, y, c, style_hash)
+            x += 1
+          }
+          right_pad.times {
+            buffer.set(x, y, BORDERS[:horizontal], style_hash)
+            x += 1
+          }
         else
-          middle_width.times { buffer.set(x, y, BORDERS[:horizontal], style_hash); x += 1 }
+          middle_width.times {
+            buffer.set(x, y, BORDERS[:horizontal], style_hash)
+            x += 1
+          }
         end
 
         if has_right
@@ -320,7 +332,10 @@ module Minitui
         end
 
         end_x = area.x + area.width - (has_right ? 1 : 0)
-        (end_x - x).times { buffer.set(x, y, BORDERS[:horizontal], style_hash); x += 1 }
+        (end_x - x).times {
+          buffer.set(x, y, BORDERS[:horizontal], style_hash)
+          x += 1
+        }
 
         if has_right
           buffer.set(x, y, BORDERS[:bottom_right], style_hash)
@@ -398,7 +413,7 @@ module Minitui
           escape_seq = +"\e"  # Mutable string
         elsif in_escape
           escape_seq << c
-          if c =~ /[a-zA-Z]/
+          if /[a-zA-Z]/.match?(c)
             in_escape = false
             # Parse escape sequence for style
             current_style = parse_escape_style(escape_seq, style)
@@ -459,9 +474,9 @@ module Minitui
         end
 
         # Handle style changes (excluding link)
-        style_without_link = cell_style&.reject { |k, _| k == :link }
+        style_without_link = cell_style&.except(:link)
         style_without_link = nil if style_without_link&.empty?
-        prev_style_without_link = current_style&.reject { |k, _| k == :link }
+        prev_style_without_link = current_style&.except(:link)
         prev_style_without_link = nil if prev_style_without_link&.empty?
 
         if style_without_link != prev_style_without_link
@@ -474,7 +489,7 @@ module Minitui
       end
 
       result << "\e]8;;\e\\" if current_link # Close link at end
-      result << "\e[0m" if current_style&.reject { |k, _| k == :link }&.any?
+      result << "\e[0m" if current_style&.except(:link)&.any?
       result.join
     end
 
@@ -699,7 +714,7 @@ module Minitui
         when Constraint::Percentage
           (total * c.value / 100.0).to_i
         when Constraint::Fill
-          fill_weight > 0 ? (remaining * c.weight / fill_weight.to_f).to_i : 0
+          (fill_weight > 0) ? (remaining * c.weight / fill_weight.to_f).to_i : 0
         end
       end
     end
@@ -716,7 +731,11 @@ module Minitui
   end
 
   def self.setup_terminal
-    @original_state = `stty -g 2>/dev/null`.chomp rescue nil
+    @original_state = begin
+      `stty -g 2>/dev/null`.chomp
+    rescue
+      nil
+    end
     system("stty raw -echo 2>/dev/null")
     print "\e[?1049h" # Alternate screen
     print "\e[2J"     # Clear screen once at startup

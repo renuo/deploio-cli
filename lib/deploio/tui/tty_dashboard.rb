@@ -139,9 +139,11 @@ module Deploio
           end
         end
 
-        items = [@tui.text_line(spans: [
-          @tui.text_span(content: "  (no apps)", style: @tui.style(dim: true))
-        ])] if items.empty?
+        if items.empty?
+          items = [@tui.text_line(spans: [
+            @tui.text_span(content: "  (no apps)", style: @tui.style(dim: true))
+          ])]
+        end
 
         list = @tui.list(
           items: items,
@@ -414,7 +416,7 @@ module Deploio
 
         app_ref = build_app_ref(app)
         cmd = ["nctl", "logs", "app", app_ref.app_name,
-               "--project", app_ref.project_name, "-f"]
+          "--project", app_ref.project_name, "-f"]
 
         @log_stream = IO.popen(cmd, err: [:child, :out])
         @log_thread = Thread.new do
@@ -430,12 +432,24 @@ module Deploio
 
       def stop_log_stream
         if @log_stream
-          Process.kill("TERM", @log_stream.pid) rescue nil
-          @log_stream.close rescue nil
+          begin
+            Process.kill("TERM", @log_stream.pid)
+          rescue
+            nil
+          end
+          begin
+            @log_stream.close
+          rescue
+            nil
+          end
           @log_stream = nil
         end
         if @log_thread
-          @log_thread.kill rescue nil
+          begin
+            @log_thread.kill
+          rescue
+            nil
+          end
           @log_thread = nil
         end
       end
@@ -460,7 +474,7 @@ module Deploio
         in {type: :key, code: "backspace"}
           @filter_text = @filter_text[0..-2] if @filter_text.length > 0
           @selected_app_index = 0
-        in {type: :key, code: c} if c.length == 1 && c =~ /[a-zA-Z0-9\-_\.]/
+        in {type: :key, code: c} if c.length == 1 && c =~ /[a-zA-Z0-9\-_.]/
           @filter_text += c
           @selected_app_index = 0
         else
