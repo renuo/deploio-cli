@@ -85,6 +85,9 @@ APPS
 PROJECTS
   deploio projects                List all projects
   deploio projects --chf          Show estimated total price (CHF) for each project
+  deploio projects --tag TAG      List projects with a tag
+  deploio projects tag PROJECT TAG...    Add tags to a project
+  deploio projects untag PROJECT TAG...  Remove tags from a project
 
 BUILDS
   deploio builds                  List all builds
@@ -164,6 +167,12 @@ deploio projects --chf
 
 # Output as JSON
 deploio projects --json
+
+# Tag a project and list projects by tag (needs nctl 1.24.0+, tags are stored as labels)
+deploio projects tag myproject internal
+deploio projects tag myproject team=web
+deploio projects --tag internal
+deploio projects untag myproject internal
 ```
 
 ```

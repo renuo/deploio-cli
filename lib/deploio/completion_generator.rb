@@ -62,7 +62,9 @@ module Deploio
         "pg:info" => "'1:database:_#{program_name}_pg_databases_list'",
         "pg:backups:capture" => "'1:database:_#{program_name}_pg_databases_list'",
         "pg:backups:list" => "'1:database:_#{program_name}_pg_databases_list'",
-        "pg:backups:download" => "'1:database:_#{program_name}_pg_databases_list'"
+        "pg:backups:download" => "'1:database:_#{program_name}_pg_databases_list'",
+        "projects:tag" => "'1:project:_#{program_name}_projects_list'",
+        "projects:untag" => "'1:project:_#{program_name}_projects_list'"
       }
     end
 
