@@ -241,8 +241,13 @@ module Deploio
       capture("get", "bucketuser", name, "--project", project, "--print-secret-key").strip
     end
 
-    def get_projects
-      output = capture("get", "projects", "-o", "json")
+    def get_projects(tag: nil)
+      args = ["get", "projects", "-o", "json"]
+      if tag
+        check_nctl_version(LABELS_VERSION) unless dry_run
+        args += ["-l", tag]
+      end
+      output = capture(*args)
       return [] if output.nil? || output.empty?
 
       data = JSON.parse(output)
@@ -280,6 +285,23 @@ module Deploio
       display_names
     rescue Deploio::NctlError
       {}
+    end
+
+    LABELS_VERSION = "1.24.0"
+
+    # Tags are labels with an empty value. A tag given as KEY=VALUE is set as is.
+    def tag_project(name, tags)
+      update_project_labels(name, tags.map { |tag| tag.include?("=") ? tag : "#{tag}=" })
+    end
+
+    def untag_project(name, tags)
+      update_project_labels(name, tags.map { |tag| "#{tag}-" })
+    end
+
+    def project_tags(project)
+      labels = project.dig("metadata", "labels") || {}
+      labels.reject { |key, _| key.start_with?("nine.ch/") }
+        .map { |key, value| value.to_s.empty? ? key : "#{key}=#{value}" }
     end
 
     def get_orgs
@@ -335,6 +357,11 @@ module Deploio
 
     private
 
+    def update_project_labels(name, labels)
+      check_nctl_version(LABELS_VERSION) unless dry_run
+      run("update", "project", name, *labels.flat_map { |label| ["--label", label] })
+    end
+
     # Runs nctl command as subprocess with output to terminal. Used for
     # commands that modify state (create, delete) where we show output but don't need to parse it.
     def run(*args)
@@ -389,16 +416,16 @@ module Deploio
         "nctl not found. Please install it: https://github.com/ninech/nctl"
     end
 
-    def check_nctl_version
+    def check_nctl_version(required = REQUIRED_VERSION)
       stdout, _stderr, _status = Open3.capture3("nctl", "--version")
       version_match = stdout.match(/(\d+\.\d+\.\d+)/)
       return unless version_match
 
       version = version_match[1]
-      return unless Gem::Version.new(version) < Gem::Version.new(REQUIRED_VERSION)
+      return unless Gem::Version.new(version) < Gem::Version.new(required)
 
       raise Deploio::NctlError,
-        "nctl version #{version} is too old. Need #{REQUIRED_VERSION}+. Run: brew upgrade nctl"
+        "nctl version #{version} is too old. Need #{required}+. Run: brew upgrade nctl"
     end
 
     def build_keyvaluestore_connection_string(name, project)

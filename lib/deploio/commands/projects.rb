@@ -16,9 +16,10 @@ module Deploio
       desc "list", "List all projects"
       method_option :chf, type: :boolean, default: false,
         desc: "Show estimated total price (CHF) for each project with breakdown"
+      method_option :tag, type: :string, desc: "Only show projects with this tag"
       def list
         setup_options
-        raw_projects = @nctl.get_projects
+        raw_projects = @nctl.get_projects(tag: merged_options[:tag])
 
         if options[:json]
           puts JSON.pretty_generate(raw_projects)
@@ -40,7 +41,30 @@ module Deploio
         end
       end
 
+      desc "tag PROJECT TAG...", "Add tags to a project"
+      def tag(project, *tags)
+        update_tags(project, tags) { |name| @nctl.tag_project(name, tags) }
+      end
+
+      desc "untag PROJECT TAG...", "Remove tags from a project"
+      def untag(project, *tags)
+        update_tags(project, tags) { |name| @nctl.untag_project(name, tags) }
+      end
+
       private
+
+      def update_tags(project, tags)
+        setup_options
+        if tags.empty?
+          Output.error("No tag given")
+          exit 1
+        end
+
+        exit 1 unless yield(resolve_project(project))
+      rescue Deploio::NctlError => e
+        Output.error(e.message)
+        exit 1
+      end
 
       def display_projects_simple(raw_projects, current_org)
         rows = raw_projects.map do |project|
@@ -55,11 +79,12 @@ module Deploio
           [
             presence(name),
             presence(display_name, default: ""),
-            project_from_namespace(namespace, current_org)
+            project_from_namespace(namespace, current_org),
+            @nctl.project_tags(project).join(", ")
           ]
         end
 
-        Output.table(rows, headers: ["PROJECT", "DISPLAY NAME", "ORGANIZATION"])
+        Output.table(rows, headers: ["PROJECT", "DISPLAY NAME", "ORGANIZATION", "TAGS"])
       end
 
       def display_projects_with_breakdown(raw_projects, current_org)
