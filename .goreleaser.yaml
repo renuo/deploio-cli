@@ -43,8 +43,9 @@ homebrew_casks:
     directory: Casks
     commit_msg_template: "Update deploio to {{ .Tag }}"
     hooks:
-      post:
-        # The binary is not signed by Apple; without this macOS refuses to run it.
+      pre:
+        # The binary is not signed by Apple; without this macOS refuses to run it. It has to happen before
+        # the install, because Homebrew runs the binary there to write the shell completions.
         install_steps: |
           on_macos do
             run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/deploio"]

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.1 - 2026-12-10
+
+- Install the shell completions with Homebrew on macOS: the binary was run before its quarantine flag was removed
+
 ## 0.5.0 - 2026-12-10
 
 - Rewrite in Go. deploio no longer runs nctl: it talks to the Nine API with code copied from nctl, and shares
