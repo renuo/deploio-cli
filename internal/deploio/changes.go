@@ -3,6 +3,7 @@ package deploio
 import (
 	"context"
 	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -24,6 +25,26 @@ type AppChange struct {
 	Pause        *bool
 	Replicas     *int32
 	Size         string
+	BasicAuth    *bool
+	Env          []EnvChange
+	// WorkerSizes and ScheduledSizes hold the new size of jobs, by job name.
+	WorkerSizes    map[string]string
+	ScheduledSizes map[string]string
+}
+
+// EnvChange sets or removes one env var, at runtime or at build time.
+type EnvChange struct {
+	Name   string
+	Value  string
+	Build  bool
+	Remove bool
+}
+
+func (change EnvChange) apply(env apps.EnvVars) apps.EnvVars {
+	if !change.Remove {
+		return setEnv(env, change.Name, change.Value)
+	}
+	return slices.DeleteFunc(env, func(v apps.EnvVar) bool { return v.Name == change.Name })
 }
 
 func setEnv(env apps.EnvVars, name, value string) apps.EnvVars {
@@ -65,8 +86,30 @@ func (c *Client) UpdateApp(project, name string, change AppChange) error {
 	if change.Replicas != nil {
 		config.Replicas = change.Replicas
 	}
+	if change.BasicAuth != nil {
+		config.EnableBasicAuth = change.BasicAuth
+	}
 	if change.Size != "" {
 		config.Size = apps.ApplicationSize(change.Size)
+	}
+
+	for i, job := range config.WorkerJobs {
+		if size, ok := change.WorkerSizes[job.Name]; ok {
+			config.WorkerJobs[i].Size = new(apps.ApplicationSize(size))
+		}
+	}
+	for i, job := range config.ScheduledJobs {
+		if size, ok := change.ScheduledSizes[job.Name]; ok {
+			config.ScheduledJobs[i].Size = new(apps.ApplicationSize(size))
+		}
+	}
+
+	for _, env := range change.Env {
+		if env.Build {
+			app.Spec.ForProvider.BuildEnv = env.apply(app.Spec.ForProvider.BuildEnv)
+		} else {
+			config.Env = env.apply(config.Env)
+		}
 	}
 
 	err = client.Update(ctx, app)

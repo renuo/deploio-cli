@@ -142,31 +142,6 @@ func meter(percent float64, width int) string {
 	return style.Render(strings.Repeat("█", filled)) + sFaint.Render(strings.Repeat("░", width-filled))
 }
 
-var sparkLevels = []rune("▁▂▃▄▅▆▇█")
-
-// sparkline draws the last width values scaled to top.
-func sparkline(values []float64, width int, top float64) string {
-	if width <= 0 {
-		return ""
-	}
-	if len(values) > width {
-		values = values[len(values)-width:]
-	}
-	for _, v := range values {
-		top = max(top, v)
-	}
-	var b strings.Builder
-	b.WriteString(strings.Repeat(" ", width-len(values)))
-	for _, v := range values {
-		level := 0
-		if top > 0 {
-			level = int(v / top * float64(len(sparkLevels)-1))
-		}
-		b.WriteRune(sparkLevels[max(0, min(len(sparkLevels)-1, level))])
-	}
-	return b.String()
-}
-
 // hints renders "key action" pairs for the bottom line.
 func hints(pairs [][2]string, width int) string {
 	parts := make([]string, 0, len(pairs))
@@ -263,4 +238,16 @@ func plural(n int, word string) string {
 		return fmt.Sprintf("%d %s", n, word)
 	}
 	return fmt.Sprintf("%d %ss", n, word)
+}
+
+func alignRight(text string, width int) string {
+	return strings.Repeat(" ", max(0, width-lipgloss.Width(text))) + text
+}
+
+const priceWidth = 10
+
+// priceCell is a price for a column of prices, set to the right so that the
+// amounts of all rows line up.
+func priceCell(amount float64) string {
+	return alignRight(money(amount), priceWidth)
 }

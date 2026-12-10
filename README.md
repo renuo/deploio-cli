@@ -90,6 +90,9 @@ APPS
   deploio apps -p PROJECT         List apps in a project
   deploio apps --chf              Show the estimated monthly price (CHF) of each app
   deploio apps info -a APP        Show app details, with CPU and memory of each replica
+  deploio apps basic-auth -a APP          Show if basic auth is on, with its user and password
+  deploio apps basic-auth enable -a APP   Ask for a user and password on the app
+  deploio apps basic-auth disable -a APP  Open the app to everyone again
 
 PROJECTS
   deploio projects                List all projects
@@ -108,7 +111,7 @@ BUILDS
   deploio builds logs -a APP      Show the logs of the builds of an app
 
 SERVICES
-  deploio services                List all services
+  deploio services                List all services (databases, key-value stores, OpenSearch, buckets, Cloud VMs)
   deploio services -p PROJECT     List the services of a project
   deploio services -p PROJECT --url             Show connection URLs
   deploio services -p PROJECT --connected-apps  Show which apps use each service
@@ -148,15 +151,35 @@ no color and no spinner.
 
 `deploio tui` opens a dashboard modeled on the Cockpit.
 
-- Lists: Apps (grouped by project, with state, size, monthly cost and live CPU and memory), Projects, Services and
-  Builds. `/` filters, `enter` opens.
-- App page: Overview (Git, hosts with DNS checks, configuration, jobs), Activity, live Logs (`t` type,
-  `f` follow, `/` filter, `x` wrap), Metrics per replica and Variables (values hidden until `v`).
+- Lists: Apps (grouped by project, with state, size, monthly cost and live CPU and memory) and Billing. `/` filters,
+  `enter` opens.
+- Billing: the monthly price of every app, Cloud VM, database, key-value store, OpenSearch and bucket, with a total per
+  group and for the organization. `p` groups by project, `l` by the next project label (both can be on), `d` hides
+  the apps and services and leaves the totals. Label groups are ordered by price. The filter also matches labels.
+  Prices are estimates from the public price list: an app counts its replicas and worker jobs, a Cloud VM its
+  machine type and disks, a bucket the space it uses. Traffic, scheduled jobs and discounts are not counted.
+- The Apps list also shows the services of each project: Cloud VMs, buckets, databases, key-value stores and OpenSearch,
+  with type, state and monthly cost. A service that one app uses is listed below that app, the others after the
+  apps of the project. An app uses a service when its env vars hold the URL of the service. `enter` on a service shows its details, like version, size,
+  location, host and, for a bucket, how much it holds. Passwords are never shown. The bucket that holds the
+  backups of a shared database is shown with that database, not as a row of its own.
+- App page: Overview (resources, Git, hosts with DNS checks, configuration, jobs), Activity, live Logs (`t` type,
+  `f` follow, `/` filter, `x` wrap), Metrics and ENV Variables (values hidden until `v`).
+- Resources: the Overview shows size, replicas, use and monthly price of the app (`web`) and the size of its
+  worker and scheduled jobs. `↑` `↓` pick a row, `s` changes its size and `+` `-` the replicas of `web`, as a
+  draft with the new price next to the old one. `enter` applies the draft after asking, `esc` discards it.
+- Metrics: what each replica uses now, and charts of the history: memory, CPU, requests per status class,
+  response time, worker jobs and the number of restarts. `[` and `]` change the period (1h, 6h, 24h, 3d, 7d,
+  30d). The numbers come from the metrics store of Nine, the same login is used.
+- ENV Variables: `a` adds a runtime variable and `A` a build variable (type `NAME=value`, or name and value in their
+  own fields), `e` changes the value, `d` removes after asking. A runtime change releases the app again, a build
+  change builds it again.
 - Activity: builds and releases in one timeline, newest first, and what each release changed (new build, size,
   pause, which variables were set or removed). `enter` shows the logs of a build, or the app's logs while a
   release was the current one.
-- Actions: `B` retry build, `R` retry release, `P` pause or resume, `S` scale, `Z` size, `u` open URL,
-  `w` open in Cockpit, `y` copy URL, `c` console. Anything that changes an app asks first and waits for `y`.
+- Actions: `B` retry build, `R` retry release, `P` pause or resume, `S` scale, `Z` size, `H` basic auth on or off,
+  `h` basic auth user and password, `u` open URL, `w` open in Cockpit, `y` copy URL, `c` console. Anything that
+  changes an app asks first and waits for `y`.
 - `o` switches the organization. `:` or `ctrl+k` opens a command palette with every action and every app.
   `?` lists the keys.
 

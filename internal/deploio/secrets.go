@@ -2,14 +2,43 @@ package deploio
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
 
 	"github.com/crossplane/crossplane-runtime/pkg/resource"
+	apps "github.com/ninech/apis/apps/v1alpha1"
 	storage "github.com/ninech/apis/storage/v1alpha1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/types"
 	runtimeclient "sigs.k8s.io/controller-runtime/pkg/client"
 )
+
+// ErrNoBasicAuth means Deploio has not created a user and password for the app.
+var ErrNoBasicAuth = errors.New("this app has no basic auth user and password")
+
+// BasicAuth returns the user and password that Deploio created for an app.
+func (c *Client) BasicAuth(project, name string) (user, password string, err error) {
+	client, err := c.in(project)
+	if err != nil {
+		return "", "", err
+	}
+	ctx := context.Background()
+	app := &apps.Application{}
+	if err := client.GetObject(ctx, name, app); err != nil {
+		return "", "", failed(err)
+	}
+	reference := app.Status.AtProvider.BasicAuthSecret
+	if reference == nil {
+		return "", "", ErrNoBasicAuth
+	}
+	secret := &corev1.Secret{}
+	if err := client.Get(ctx, types.NamespacedName{Namespace: project, Name: reference.Name}, secret); err != nil {
+		return "", "", failed(err)
+	}
+	return string(secret.Data["basicAuthUsername"]), string(secret.Data["basicAuthPassword"]), nil
+}
 
 // secret returns the connection secret of a service.
 func (c *Client) secret(name, project, resourceName string) (map[string]string, error) {
@@ -48,6 +77,9 @@ func (c *Client) secret(name, project, resourceName string) (map[string]string, 
 
 // GetServiceConnectionString returns "" when it cannot be built.
 func (c *Client) GetServiceConnectionString(name, resourceName, project string) string {
+	if name == "cloudvm" {
+		return ""
+	}
 	service := c.GetService(name, resourceName, project)
 	if service == nil {
 		return ""

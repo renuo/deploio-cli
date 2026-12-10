@@ -49,6 +49,8 @@ type Client struct {
 	Cache  *cache.Store
 	// API is connected on first use; tests set it.
 	API *api.Client
+	// MetricsURL is where the metrics are read from; tests set it.
+	MetricsURL string
 
 	connect sync.Once
 	connErr error

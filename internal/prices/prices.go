@@ -20,11 +20,13 @@ type List struct {
 	Postgres       map[string]float64 `json:"postgres"`
 	MySQL          map[string]float64 `json:"mysql"`
 	App            map[string]float64 `json:"app"`
+	CloudVM        map[string]float64 `json:"cloudvm"`
 	KeyValueStore  float64            `json:"keyvaluestore"`
 	OpenSearch     float64            `json:"opensearch"`
 	SingleDatabase float64            `json:"single_database"`
-	Bucket         float64            `json:"bucket"`
+	StoragePerGiB  float64            `json:"storage_per_gib"`
 	RAMPerGiB      float64            `json:"ram_per_gib"`
+	DiskPer10GiB   float64            `json:"disk_per_10gib"`
 }
 
 type Product struct {
@@ -37,7 +39,7 @@ type Product struct {
 // when neither is available.
 func Fetch(store *cache.Store) *List {
 	var list List
-	if store.Get("prices", "v1", 24*time.Hour, &list) {
+	if store.Get("prices", "v3", 24*time.Hour, &list) {
 		return &list
 	}
 	client := http.Client{Timeout: 10 * time.Second}
@@ -54,13 +56,14 @@ func Fetch(store *cache.Store) *List {
 		return nil
 	}
 	built := Build(products)
-	store.Set("prices", "v1", built)
+	store.Set("prices", "v3", built)
 	return built
 }
 
 var (
 	postgresProduct = regexp.MustCompile(`^PostgreSQL - (nine-(?:db|single-db)-\S+)`)
 	mysqlProduct    = regexp.MustCompile(`^MySQL - (nine-(?:db|single-db)-\S+)`)
+	machineProduct  = regexp.MustCompile(`^CloudVM (nine-(?:standard|highmem|highcpu|small)-\d+)$`)
 )
 
 func Build(products []Product) *List {
@@ -68,11 +71,13 @@ func Build(products []Product) *List {
 		Postgres:       map[string]float64{},
 		MySQL:          map[string]float64{},
 		App:            map[string]float64{"micro": 8, "mini": 16, "standard-1": 32, "standard-2": 58},
+		CloudVM:        map[string]float64{},
 		KeyValueStore:  15,
 		OpenSearch:     60,
 		SingleDatabase: 5,
-		Bucket:         0,
+		StoragePerGiB:  0.033,
 		RAMPerGiB:      5,
+		DiskPer10GiB:   1.6,
 	}
 	for _, p := range products {
 		if m := postgresProduct.FindStringSubmatch(p.Name); m != nil {
@@ -83,7 +88,15 @@ func Build(products []Product) *List {
 			list.MySQL[m[1]] = p.ListPrice
 			continue
 		}
+		if m := machineProduct.FindStringSubmatch(p.Name); m != nil {
+			list.CloudVM[m[1]] = p.ListPrice
+			continue
+		}
 		switch p.Name {
+		case "Object Storage Space (GiB)":
+			list.StoragePerGiB = p.ListPrice
+		case "Block Storage (10GiB)":
+			list.DiskPer10GiB = p.ListPrice
 		case "Managed Service: Key-Value Store (Redis compatible)":
 			list.KeyValueStore = p.ListPrice
 		case "Managed Service: OpenSearch (Elasticsearch compatible)":
@@ -98,17 +111,36 @@ func Build(products []Product) *List {
 	return list
 }
 
-// ForApp reports false when the price is unknown.
+// ForApp is the price of the replicas of an app and of its worker jobs. It
+// reports false when the price is unknown.
 func (l *List) ForApp(app deploio.Obj) (float64, bool) {
+	replicas := deploio.AppReplicas(app)
+	if replicas == 0 {
+		return 0, l != nil
+	}
+	return l.ForSizes(deploio.AppSize(app), replicas, deploio.WorkerSizes(app))
+}
+
+// ForSizes is the price of replicas of one size and of worker jobs.
+func (l *List) ForSizes(size string, replicas int, workers []string) (float64, bool) {
 	if l == nil {
 		return 0, false
 	}
-	price, ok := l.App[strings.ToLower(deploio.AppSize(app))]
+	price, ok := l.App[strings.ToLower(size)]
 	if !ok {
 		return 0, false
 	}
-	return price * float64(deploio.AppReplicas(app)), true
+	total := price * float64(replicas)
+	for _, worker := range workers {
+		total += l.App[strings.ToLower(worker)]
+	}
+	return total, true
 }
+
+func cents(price float64) float64 { return math.Round(price*100) / 100 }
+
+// includedDiskGiB is the disk that the price of a machine type covers.
+const includedDiskGiB = 20
 
 // ForService reports false when the price is unknown. kind is the service
 // type stored in "_type", like "postgres".
@@ -137,12 +169,23 @@ func (l *List) ForService(kind string, service deploio.Obj) (float64, bool) {
 	case "opensearch":
 		return l.OpenSearch, true
 	case "bucket":
-		return l.Bucket, true
+		used, _ := deploio.Int(service, "status", "atProvider", "bytesUsed")
+		return cents(float64(used) / (1 << 30) * l.StoragePerGiB), true
+	case "cloudvm":
+		price, ok := l.CloudVM[deploio.Str(forProvider, "machineType")]
+		if !ok {
+			return 0, false
+		}
+		extra := max(0, memoryGiB(deploio.Str(forProvider, "bootDisk", "size"))-includedDiskGiB)
+		for _, disk := range deploio.List(forProvider, "disks") {
+			extra += memoryGiB(deploio.Str(disk, "size"))
+		}
+		return cents(price + extra/10*l.DiskPer10GiB), true
 	}
 	return 0, false
 }
 
-var memoryPattern = regexp.MustCompile(`^(\d+(?:\.\d+)?)(Gi|Mi|Ki)$`)
+var memoryPattern = regexp.MustCompile(`^(\d+(?:\.\d+)?)(Ti|Gi|Mi|Ki)$`)
 
 func memoryGiB(memory string) float64 {
 	m := memoryPattern.FindStringSubmatch(memory)
@@ -151,6 +194,8 @@ func memoryGiB(memory string) float64 {
 	}
 	value, _ := strconv.ParseFloat(m[1], 64)
 	switch m[2] {
+	case "Ti":
+		return value * 1024
 	case "Mi":
 		return value / 1024
 	case "Ki":

@@ -57,10 +57,20 @@ func (m Model) paletteItems() []paletteItem {
 		add("Retry build", name, action("build"))
 		add("Retry release", name, action("release"))
 		add(pause+" app", name, action("pause"))
+		basicAuth := "Enable"
+		if m.basicAuth(app) {
+			basicAuth = "Disable"
+		}
+		add(basicAuth+" basic auth", name, action("basic auth"))
+		add("Show basic auth user and password", name, action("login"))
 		add("Scale replicas", name, action("scale"))
 		add("Change size", name, action("size"))
 	}
 	if m.page != nil {
+		add("Add variable", m.appName(m.page.app), func(m *Model) tea.Cmd {
+			m.page.tab = pageVariables
+			return m.openVariableForm(envVar{}, false)
+		})
 		for i, title := range pageTabNames {
 			tab := pageTab(i)
 			add("Show "+title, "tab", func(m *Model) tea.Cmd { return m.showPageTab(tab) })

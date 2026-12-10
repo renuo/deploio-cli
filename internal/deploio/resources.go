@@ -9,6 +9,7 @@ import (
 	"time"
 
 	apps "github.com/ninech/apis/apps/v1alpha1"
+	infrastructure "github.com/ninech/apis/infrastructure/v1alpha1"
 	management "github.com/ninech/apis/management/v1alpha1"
 	storage "github.com/ninech/apis/storage/v1alpha1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -24,7 +25,7 @@ const appNameLabel = "application.apps.nine.ch/name"
 
 // ServiceTypes are the kinds of services listed by "deploio services".
 var ServiceTypes = []string{
-	"keyvaluestore", "postgres", "postgresdatabases", "mysql", "mysqldatabases", "opensearch", "bucket",
+	"keyvaluestore", "postgres", "postgresdatabases", "mysql", "mysqldatabases", "opensearch", "bucket", "cloudvm",
 }
 
 type kind struct {
@@ -43,6 +44,7 @@ var kinds = map[string]kind{
 	"keyvaluestore":     {storage.KeyValueStoreKind, func() runtimeclient.ObjectList { return &storage.KeyValueStoreList{} }},
 	"opensearch":        {storage.OpenSearchKind, func() runtimeclient.ObjectList { return &storage.OpenSearchList{} }},
 	"bucket":            {storage.BucketKind, func() runtimeclient.ObjectList { return &storage.BucketList{} }},
+	"cloudvm":           {infrastructure.CloudVirtualMachineKind, func() runtimeclient.ObjectList { return &infrastructure.CloudVirtualMachineList{} }},
 	"bucketuser":        {storage.BucketUserKind, func() runtimeclient.ObjectList { return &storage.BucketUserList{} }},
 }
 
@@ -144,7 +146,9 @@ type AppSummary struct {
 	LatestBuild   string   `json:"latest_build"`
 	LatestRelease string   `json:"latest_release"`
 	Paused        bool     `json:"paused"`
+	BasicAuth     bool     `json:"basic_auth"`
 	WorkerJobs    int      `json:"worker_jobs"`
+	WorkerSizes   []string `json:"worker_sizes"`
 	ScheduledJobs int      `json:"scheduled_jobs"`
 	Language      string   `json:"language"`
 }
@@ -219,6 +223,7 @@ func Summarize(app Obj) AppSummary {
 	forProvider := Map(app, "spec", "forProvider")
 	atProvider := Map(app, "status", "atProvider")
 	paused, _ := forProvider["paused"].(bool)
+	basicAuth, _ := Dig(forProvider, "config", "enableBasicAuth").(bool)
 	return AppSummary{
 		Namespace:     Str(app, "metadata", "namespace"),
 		Name:          Str(app, "metadata", "name"),
@@ -232,10 +237,22 @@ func Summarize(app Obj) AppSummary {
 		LatestBuild:   Str(atProvider, "latestBuild"),
 		LatestRelease: Str(atProvider, "latestRelease"),
 		Paused:        paused,
+		BasicAuth:     basicAuth,
 		WorkerJobs:    len(List(forProvider, "config", "workerJobs")),
+		WorkerSizes:   WorkerSizes(app),
 		ScheduledJobs: len(List(forProvider, "config", "scheduledJobs")),
 		Language:      Str(forProvider, "language"),
 	}
+}
+
+// WorkerSizes are the sizes of the worker jobs of an app. Each one runs all
+// the time, like a replica.
+func WorkerSizes(app Obj) []string {
+	var sizes []string
+	for _, job := range List(app, "spec", "forProvider", "config", "workerJobs") {
+		sizes = append(sizes, First(Str(job, "size"), "micro"))
+	}
+	return sizes
 }
 
 func AppSize(app Obj) string {

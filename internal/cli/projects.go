@@ -364,7 +364,7 @@ func (e *env) projectsWithPrices(projects []deploio.Obj) error {
 func serviceSize(kind string, service deploio.Obj) string {
 	forProvider := deploio.Map(service, "spec", "forProvider")
 	switch kind {
-	case "postgres", "mysql":
+	case "postgres", "mysql", "cloudvm":
 		return deploio.First(deploio.Str(forProvider, "machineType"), deploio.Str(forProvider, "singleDBMachineType"), "-")
 	case "keyvaluestore":
 		return ui.Presence(deploio.Str(forProvider, "memorySize"), "-")

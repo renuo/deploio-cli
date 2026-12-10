@@ -2,6 +2,7 @@ package deploio_test
 
 import (
 	"context"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -9,6 +10,7 @@ import (
 	xpv1 "github.com/crossplane/crossplane-runtime/apis/common/v1"
 	apps "github.com/ninech/apis/apps/v1alpha1"
 	management "github.com/ninech/apis/management/v1alpha1"
+	meta "github.com/ninech/apis/meta/v1alpha1"
 	storage "github.com/ninech/apis/storage/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -124,7 +126,7 @@ func TestProjectTags(t *testing.T) {
 func TestUpdateApp(t *testing.T) {
 	client := deploiotest.New(t, deploiotest.Setup{Objects: objects(app("acme-shop", "main"))})
 	err := client.UpdateApp("acme-shop", "main", deploio.AppChange{
-		RetryBuild: true, Pause: new(true), Replicas: new(int32(3)), Size: "standard-1",
+		RetryBuild: true, Pause: new(true), Replicas: new(int32(3)), Size: "standard-1", BasicAuth: new(true),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -137,6 +139,56 @@ func TestUpdateApp(t *testing.T) {
 	}
 	if !forProvider.Paused || *forProvider.Config.Replicas != 3 || forProvider.Config.Size != "standard-1" {
 		t.Errorf("app = %+v", forProvider)
+	}
+	if basicAuth := forProvider.Config.EnableBasicAuth; basicAuth == nil || !*basicAuth {
+		t.Error("basic auth is not on")
+	}
+}
+
+func TestUpdateAppEnv(t *testing.T) {
+	shop := app("acme-shop", "main")
+	shop.Spec.ForProvider.Config.Env = apps.EnvVars{{Name: "OLD", Value: "1"}, {Name: "KEEP", Value: "1"}}
+	client := deploiotest.New(t, deploiotest.Setup{Objects: objects(shop)})
+	err := client.UpdateApp("acme-shop", "main", deploio.AppChange{Env: []deploio.EnvChange{
+		{Name: "KEEP", Value: "2"},
+		{Name: "NEW", Value: "3"},
+		{Name: "OLD", Remove: true},
+		{Name: "NODE_ENV", Value: "production", Build: true},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated := &apps.Application{}
+	_ = client.API.Get(context.Background(), types.NamespacedName{Name: "main", Namespace: "acme-shop"}, updated)
+	forProvider := updated.Spec.ForProvider
+	want := apps.EnvVars{{Name: "KEEP", Value: "2"}, {Name: "NEW", Value: "3"}}
+	if !reflect.DeepEqual(forProvider.Config.Env, want) {
+		t.Errorf("env = %v", forProvider.Config.Env)
+	}
+	if !reflect.DeepEqual(forProvider.BuildEnv, apps.EnvVars{{Name: "NODE_ENV", Value: "production"}}) {
+		t.Errorf("build env = %v", forProvider.BuildEnv)
+	}
+}
+
+func TestUpdateAppJobSizes(t *testing.T) {
+	shop := app("acme-shop", "main")
+	shop.Spec.ForProvider.Config.WorkerJobs = []apps.WorkerJob{{Job: apps.Job{Name: "sidekiq"}}, {Job: apps.Job{Name: "mailer"}}}
+	shop.Spec.ForProvider.Config.ScheduledJobs = []apps.ScheduledJob{{Job: apps.Job{Name: "cleanup"}}}
+	client := deploiotest.New(t, deploiotest.Setup{Objects: objects(shop)})
+	err := client.UpdateApp("acme-shop", "main", deploio.AppChange{
+		WorkerSizes: map[string]string{"sidekiq": "mini"}, ScheduledSizes: map[string]string{"cleanup": "standard-1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated := &apps.Application{}
+	_ = client.API.Get(context.Background(), types.NamespacedName{Name: "main", Namespace: "acme-shop"}, updated)
+	config := updated.Spec.ForProvider.Config
+	if size := config.WorkerJobs[0].Size; size == nil || *size != "mini" || config.WorkerJobs[1].Size != nil {
+		t.Errorf("worker jobs = %+v", config.WorkerJobs)
+	}
+	if size := config.ScheduledJobs[0].Size; size == nil || *size != "standard-1" {
+		t.Errorf("scheduled jobs = %+v", config.ScheduledJobs)
 	}
 }
 
@@ -199,6 +251,24 @@ func TestMissingLoginExplainsWhatToDo(t *testing.T) {
 	t.Setenv("KUBECONFIG", t.TempDir()+"/missing")
 	_, err := deploio.New(false).GetAllApps()
 	if err == nil || !strings.Contains(err.Error(), "deploio login") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestBasicAuth(t *testing.T) {
+	shop := app("acme-shop", "main")
+	shop.Status.AtProvider.BasicAuthSecret = &meta.LocalReference{Name: "main-basic-auth"}
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "main-basic-auth", Namespace: "acme-shop"},
+		Data:       map[string][]byte{"basicAuthUsername": []byte("main"), "basicAuthPassword": []byte("s3cret")},
+	}
+	client := deploiotest.New(t, deploiotest.Setup{Objects: objects(shop, secret, app("acme-blog", "main"))})
+
+	user, password, err := client.BasicAuth("acme-shop", "main")
+	if err != nil || user != "main" || password != "s3cret" {
+		t.Errorf("user = %q, password = %q, err = %v", user, password, err)
+	}
+	if _, _, err := client.BasicAuth("acme-blog", "main"); err != deploio.ErrNoBasicAuth {
 		t.Errorf("err = %v", err)
 	}
 }

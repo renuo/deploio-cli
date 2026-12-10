@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sort"
 	"strconv"
+	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -41,7 +42,7 @@ func (m *Model) ask(title, text string, app deploio.AppSummary, done string, cha
 
 func (m *Model) actionKey(key string) tea.Cmd {
 	names := map[string]string{
-		"B": "build", "R": "release", "P": "pause", "S": "scale", "Z": "size",
+		"B": "build", "R": "release", "P": "pause", "S": "scale", "Z": "size", "H": "basic auth", "h": "login",
 		"u": "url", "w": "cockpit", "y": "copy", "c": "console", "l": "logs",
 	}
 	if name, ok := names[key]; ok {
@@ -72,6 +73,16 @@ func (m *Model) action(name string) tea.Cmd {
 			m.ask("Pause app", "Stop all replicas of "+label+"? The app will be offline until you resume it.", app,
 				label+" is paused", deploio.AppChange{Pause: new(true)})
 		}
+	case "basic auth":
+		if m.basicAuth(app) {
+			m.ask("Disable basic auth", "Open "+label+" to everyone, without user and password?", app,
+				"Basic auth disabled for "+label, deploio.AppChange{BasicAuth: new(false)})
+		} else {
+			m.ask("Enable basic auth", "Ask for a user and password on "+label+"? Deploio creates them.", app,
+				"Basic auth enabled for "+label, deploio.AppChange{BasicAuth: new(true)})
+		}
+	case "login":
+		return tea.Batch(loadLogin(m.client, app, label), m.notify("Reading the basic auth login of "+label+"…", false))
 	case "scale":
 		m.choose("Replicas for "+label, []string{"1", "2", "3", "4", "5"}, nil, fmt.Sprint(app.Replicas),
 			func(m *Model, option string) {
@@ -102,6 +113,14 @@ func (m *Model) action(name string) tea.Cmd {
 		return m.showPageTab(pageLogs)
 	}
 	return nil
+}
+
+// basicAuth prefers the freshly loaded app of the open page over the list.
+func (m Model) basicAuth(app deploio.AppSummary) bool {
+	if m.page != nil && m.page.detail != nil {
+		return deploio.Dig(m.page.detail, "spec", "forProvider", "config", "enableBasicAuth") == true
+	}
+	return app.BasicAuth
 }
 
 func replicaWord(count string) string {
@@ -137,7 +156,7 @@ func (m Model) sizes() (names, notes []string) {
 		return names[i] < names[j]
 	})
 	for _, name := range names {
-		notes = append(notes, money(m.prices.App[name])+" / month")
+		notes = append(notes, priceCell(m.prices.App[name])+" / month")
 	}
 	return names, notes
 }
@@ -157,8 +176,19 @@ func (m *Model) dialogKey(msg tea.KeyMsg) tea.Cmd {
 	case dialogPalette:
 		return m.paletteKey(msg)
 
-	case dialogHelp:
+	case dialogVariable:
+		return m.variableFormKey(msg)
+
+	case dialogHelp, dialogService:
 		m.dialog = dialogNone
+
+	case dialogLogin:
+		m.dialog = dialogNone
+		password := m.login.password
+		m.login = loginMsg{}
+		if key == "y" {
+			return copyText(password, "the password")
+		}
 
 	case dialogConfirm:
 		switch key {
@@ -205,14 +235,20 @@ func (m Model) dialogView() string {
 	switch m.dialog {
 	case dialogPalette:
 		return m.paletteView()
+	case dialogVariable:
+		return m.variableFormView()
 	case dialogHelp:
 		return dialog("Keys", helpLines(), 60)
+	case dialogService:
+		return m.serviceView()
+	case dialogLogin:
+		lines := kv([][2]string{{"User", m.login.user}, {"Password", m.login.password}}, 9)
+		lines = append(lines, "", sKey.Render("y")+sMuted.Render(" copy password    ")+sKey.Render("esc")+sMuted.Render(" close"))
+		return dialog("Basic auth of "+m.login.app, lines, 50)
 	case dialogConfirm:
-		return dialog(m.confirm.title, []string{
-			m.confirm.text,
-			"",
-			sKey.Render("y") + sMuted.Render(" confirm    ") + sKey.Render("esc") + sMuted.Render(" cancel"),
-		}, 50)
+		lines := append(strings.Split(m.confirm.text, "\n"), "",
+			sKey.Render("y")+sMuted.Render(" confirm    ")+sKey.Render("esc")+sMuted.Render(" cancel"))
+		return dialog(m.confirm.title, lines, 50)
 	case dialogChoice:
 		lines := make([]string, 0, len(m.choice.options)+2)
 		for i, option := range m.choice.options {
@@ -262,16 +298,30 @@ func helpLines() []string {
 			{"r", "refresh"}, {"?", "this help"}, {"ctrl+c", "quit"},
 		}},
 		{"Lists", [][2]string{
-			{"enter", "open app, show a project's apps, show build logs"},
+			{"enter", "open app or service details"},
 			{"/", "filter"}, {"o", "switch organization"}, {"q", "quit"},
+		}},
+		{"Billing", [][2]string{
+			{"p", "group by project, on or off"}, {"l", "group by the next project label"},
+			{"d", "show or hide the apps and services"},
 		}},
 		{"App", [][2]string{
 			{"l", "logs"}, {"u", "open URL"}, {"w", "open in Cockpit"}, {"y", "copy URL"}, {"c", "console"},
 			{"B", "retry build"}, {"R", "retry release"}, {"P", "pause or resume"},
-			{"S", "scale replicas"}, {"Z", "change size"}, {"esc", "back to the list"},
+			{"S", "scale replicas"}, {"Z", "change size"}, {"H", "basic auth on or off"}, {"h", "basic auth user and password"}, {"esc", "back to the list"},
+		}},
+		{"Overview", [][2]string{
+			{"↑↓", "pick web or a job"}, {"+ -", "more or fewer replicas"}, {"s", "next size"}, {"enter", "apply the change"}, {"esc", "discard it"},
 		}},
 		{"Activity", [][2]string{
 			{"enter", "logs of a build, or of the app while a release was current"}, {"esc", "back to the timeline"},
+		}},
+		{"ENV Variables", [][2]string{
+			{"a A", "add a runtime variable, a build variable"}, {"e", "edit the value"}, {"d", "remove"},
+			{"v", "show or hide values"},
+		}},
+		{"Metrics", [][2]string{
+			{"[ ]", "shorter, longer period"},
 		}},
 		{"Logs", [][2]string{
 			{"t", "next log type"}, {"f", "follow on/off"}, {"/", "filter lines"},

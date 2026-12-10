@@ -8,6 +8,7 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	apps "github.com/ninech/apis/apps/v1alpha1"
+	infrastructure "github.com/ninech/apis/infrastructure/v1alpha1"
 	management "github.com/ninech/apis/management/v1alpha1"
 	storage "github.com/ninech/apis/storage/v1alpha1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -70,6 +71,7 @@ func New(t testing.TB, setup Setup) *deploio.Client {
 		&apps.Application{}, &apps.Build{}, &apps.Release{}, &management.Project{},
 		&storage.Postgres{}, &storage.PostgresDatabase{}, &storage.MySQL{}, &storage.MySQLDatabase{},
 		&storage.KeyValueStore{}, &storage.OpenSearch{}, &storage.Bucket{}, &storage.BucketUser{},
+		&infrastructure.CloudVirtualMachine{},
 	} {
 		builder = builder.WithIndex(obj, "metadata.name", func(o runtimeclient.Object) []string {
 			return []string{o.GetName()}

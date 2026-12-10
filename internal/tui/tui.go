@@ -1,8 +1,10 @@
 // Package tui is the interactive dashboard.
 //
-// It has two screens: the home screen with the Apps, Projects, Services and
-// Builds tabs, and the app page that opens for one app. Dialogs (command
-// palette, confirmations, help) are drawn on top of either.
+// It has two screens: the home screen with the Apps and Billing tabs, and the
+// app page that opens for one app. The Apps tab lists each project with its
+// apps and its services (servers, buckets, databases and so on). The Billing tab shows
+// what they cost per month, grouped by project and by project label.
+// Dialogs (command palette, confirmations, help) are drawn on top of either.
 package tui
 
 import (
@@ -11,7 +13,6 @@ import (
 	"os/exec"
 	"runtime"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/atotto/clipboard"
@@ -29,6 +30,7 @@ const (
 	usageDelay    = 350 * time.Millisecond
 	usageMaxAge   = 10 * time.Second
 	pageUsageTick = 5 * time.Second
+	metricsEvery  = time.Minute
 	toastTime     = 4 * time.Second
 )
 
@@ -36,13 +38,11 @@ type homeTab int
 
 const (
 	tabApps homeTab = iota
-	tabProjects
-	tabServices
-	tabBuilds
+	tabBilling
 	tabCount
 )
 
-var tabNames = [tabCount]string{"Apps", "Projects", "Services", "Builds"}
+var tabNames = [tabCount]string{"Apps", "Billing"}
 
 type dialogKind int
 
@@ -53,17 +53,10 @@ const (
 	dialogPalette
 	dialogConfirm
 	dialogChoice
+	dialogVariable
+	dialogService
+	dialogLogin
 )
-
-// listing is the data of a home tab that is shown as a table.
-type listing struct {
-	columns []column
-	rows    [][]string
-	objs    []deploio.Obj
-	loading bool
-	loaded  time.Time
-	err     error
-}
 
 type Model struct {
 	client *deploio.Client
@@ -81,20 +74,36 @@ type Model struct {
 	appsErr     error
 	prices      *prices.List
 
+	// services are the buckets, databases and other services of all projects.
+	services []deploio.Obj
+	backups  []deploio.Obj
+	items    []item
+	service  deploio.Obj
+	login    loginMsg
+
+	// projects holds the projects by name, for their labels.
+	projects map[string]deploio.Obj
+	bill     billing
+
 	tab    homeTab
-	lists  [tabCount]listing
 	cursor [tabCount]int
 	offset [tabCount]int
 
 	filter    textinput.Model
 	filtering bool
 
+	// connections holds the apps that use each service; connect asks to read
+	// them again with the next list of services.
+	connections map[string][]string
+	connect     bool
+
 	usage map[string]*usage
 	page  *appPage
 
-	palette palette
-	confirm confirmation
-	choice  choice
+	palette  palette
+	confirm  confirmation
+	choice   choice
+	variable variableForm
 
 	toast    string
 	toastBad bool
@@ -119,6 +128,8 @@ func New(client *deploio.Client) Model {
 		spinner:     spin,
 		usage:       map[string]*usage{},
 		appsLoading: true,
+		connect:     true,
+		bill:        billing{byProject: true},
 	}
 }
 
@@ -136,6 +147,8 @@ func (m Model) Init() tea.Cmd {
 		m.spinner.Tick,
 		loadOrgs(m.client),
 		loadApps(m.client, true),
+		loadServices(m.client),
+		loadProjects(m.client),
 		loadPrices(m.client),
 		tea.Tick(refreshEvery, func(time.Time) tea.Msg { return refreshMsg{} }),
 	)
@@ -183,16 +196,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.org = org.Name
 			}
 		}
-		m.sortApps()
+		m.arrange()
 		return m, nil
 
 	case appsMsg:
 		m.appsErr = msg.err
 		if msg.err == nil {
-			selected := m.selectedAppKey()
+			selected := m.selectedKey()
 			m.apps, m.appsLoaded = msg.apps, time.Now()
-			m.sortApps()
-			m.restoreApp(selected)
+			m.arrange()
+			m.restore(selected)
 			if m.page != nil {
 				m.page.refreshSummary(m.apps)
 			}
@@ -208,12 +221,30 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.prices = msg.list
 		return m, nil
 
-	case listMsg:
-		list := &m.lists[msg.tab]
-		list.loading, list.err = false, msg.err
-		if msg.err == nil {
-			list.columns, list.rows, list.objs, list.loaded = msg.columns, msg.rows, msg.objs, time.Now()
+	case servicesMsg:
+		selected := m.selectedKey()
+		m.setServices(msg.services)
+		m.arrange()
+		m.restore(selected)
+		m.clamp()
+		if m.connect {
+			m.connect = false
+			return m, loadConnections(m.client, m.services)
 		}
+		return m, nil
+
+	case projectsMsg:
+		if msg.err == nil {
+			m.projects = msg.projects
+			m.clamp()
+		}
+		return m, nil
+
+	case connectionsMsg:
+		selected := m.selectedKey()
+		m.connections = msg.apps
+		m.arrange()
+		m.restore(selected)
 		m.clamp()
 		return m, nil
 
@@ -231,13 +262,22 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		key := msg.key
 		cmd := m.fetchUsage(m.page.app, pageUsageTick-time.Second)
+		if m.page.tab == pageMetrics && time.Since(m.page.metricsAt) > metricsEvery {
+			cmd = tea.Batch(cmd, m.page.loadMetrics(m.client))
+		}
 		return m, tea.Batch(cmd, tea.Tick(pageUsageTick, func(time.Time) tea.Msg { return pageTickMsg{key} }))
 
 	case usageMsg:
 		entry := m.usageFor(msg.key)
 		entry.loading, entry.err, entry.fetched = false, msg.err, time.Now()
 		if msg.err == nil {
-			entry.record(msg.replicas)
+			entry.replicas = msg.replicas
+		}
+		return m, nil
+
+	case metricsMsg:
+		if m.page != nil {
+			m.page.receiveMetrics(msg)
 		}
 		return m, nil
 
@@ -255,6 +295,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, events.receive(msg)
 		}
 		return m, m.page.logs.receive(msg)
+
+	case loginMsg:
+		if msg.err != nil {
+			cmd := m.notify(firstLine(msg.err.Error()), true)
+			return m, cmd
+		}
+		m.login, m.dialog = msg, dialogLogin
+		return m, nil
 
 	case actionMsg:
 		if msg.err != nil {
@@ -284,11 +332,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.closePage()
 		m.apps, m.appsLoading, m.usage = nil, true, map[string]*usage{}
-		m.lists = [tabCount]listing{}
+		m.services, m.backups, m.items = nil, nil, nil
+		m.connections, m.connect = nil, true
+		m.projects, m.bill.label = nil, ""
 		m.cursor, m.offset = [tabCount]int{}, [tabCount]int{}
 		m.filter.SetValue("")
-		reload := m.loadTab(m.tab)
-		return m, tea.Batch(loadOrgs(m.client), loadApps(m.client, false), reload)
+		return m, tea.Batch(loadOrgs(m.client), loadApps(m.client, false), loadServices(m.client), loadProjects(m.client))
 
 	case toastExpiredMsg:
 		if msg.id == m.toastID {
@@ -301,7 +350,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 // typing reports whether keys go into a text field.
 func (m Model) typing() bool {
-	return m.filtering || m.dialog == dialogPalette || (m.page != nil && m.page.searching())
+	return m.filtering || m.dialog == dialogPalette || m.dialog == dialogVariable || (m.page != nil && m.page.searching())
 }
 
 func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
@@ -339,29 +388,17 @@ func (m *Model) notify(text string, bad bool) tea.Cmd {
 func (m *Model) reload(showSpinner bool) tea.Cmd {
 	cmds := []tea.Cmd{loadApps(m.client, false)}
 	if showSpinner {
-		m.appsLoading = true
+		m.appsLoading, m.connect = true, true
 	}
 	if m.page != nil {
 		cmds = append(cmds, m.page.load(m.client))
-	} else if m.tab != tabApps {
-		cmds = append(cmds, m.loadTab(m.tab))
+		if m.page.tab == pageMetrics {
+			cmds = append(cmds, m.page.loadMetrics(m.client))
+		}
+	} else {
+		cmds = append(cmds, loadServices(m.client), loadProjects(m.client))
 	}
 	return tea.Batch(cmds...)
-}
-
-func (m *Model) loadTab(t homeTab) tea.Cmd {
-	switch t {
-	case tabProjects:
-		m.lists[t].loading = true
-		return loadProjects(m.client, m.org)
-	case tabServices:
-		m.lists[t].loading = true
-		return loadServices(m.client, m.org)
-	case tabBuilds:
-		m.lists[t].loading = true
-		return loadBuilds(m.client, m.org)
-	}
-	return nil
 }
 
 func (m *Model) usageFor(key string) *usage {
@@ -407,8 +444,7 @@ func appKey(app deploio.AppSummary) string {
 	return app.Namespace + "/" + app.Name
 }
 
-// sortApps orders apps by project and then by name, which is also the order
-// of the grouped list.
+// sortApps orders apps by project and then by name.
 func (m *Model) sortApps() {
 	sort.SliceStable(m.apps, func(i, j int) bool {
 		a, b := m.apps[i], m.apps[j]
@@ -421,14 +457,10 @@ func (m *Model) sortApps() {
 
 // appCost is the monthly price of the app and its worker jobs, when known.
 func (m Model) appCost(app deploio.AppSummary) (float64, bool) {
-	if m.prices == nil || app.Paused {
+	if app.Paused {
 		return 0, false
 	}
-	price, ok := m.prices.App[strings.ToLower(app.Size)]
-	if !ok {
-		return 0, false
-	}
-	return price * float64(max(1, app.Replicas)), true
+	return m.prices.ForSizes(app.Size, max(1, app.Replicas), app.WorkerSizes)
 }
 
 // contextApp is the app that actions apply to: the open one, or the one

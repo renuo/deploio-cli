@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -84,7 +83,7 @@ func (e *env) listServices(opts servicesOptions) error {
 	}
 
 	urls := make([]string, len(services))
-	appsByProject := map[string][]deploio.Obj{}
+	connected := make([][]string, len(services))
 	if opts.url || opts.connectedApps {
 		// Each URL takes a few API calls, so they run side by side.
 		var wg sync.WaitGroup
@@ -99,15 +98,24 @@ func (e *env) listServices(opts servicesOptions) error {
 					deploio.Str(service, "metadata", "name"), deploio.Str(service, "metadata", "namespace"))
 			}()
 		}
-		if opts.connectedApps {
-			for _, service := range services {
-				namespace := deploio.Str(service, "metadata", "namespace")
-				if _, ok := appsByProject[namespace]; !ok {
-					appsByProject[namespace], _ = e.client.GetAppsByProject(namespace)
-				}
+		wg.Wait()
+	}
+	if opts.connectedApps {
+		inProject := map[string][]int{}
+		for i, service := range services {
+			namespace := deploio.Str(service, "metadata", "namespace")
+			inProject[namespace] = append(inProject[namespace], i)
+		}
+		for namespace, positions := range inProject {
+			apps, _ := e.client.GetAppsByProject(namespace)
+			projectURLs := make([]string, len(positions))
+			for j, i := range positions {
+				projectURLs[j] = urls[i]
+			}
+			for j, names := range deploio.ConnectedApps(apps, projectURLs) {
+				connected[positions[j]] = names
 			}
 		}
-		wg.Wait()
 	}
 
 	grouped := map[string][][]string{}
@@ -129,8 +137,7 @@ func (e *env) listServices(opts servicesOptions) error {
 			row = append(row, ui.Presence(urls[i], "-"))
 		}
 		if opts.connectedApps {
-			connected := connectedApps(appsByProject[namespace], urls[i])
-			row = append(row, ui.Presence(strings.Join(connected, ", "), "-"))
+			row = append(row, ui.Presence(strings.Join(connected[i], ", "), "-"))
 		}
 		grouped[projectName] = append(grouped[projectName], row)
 	}
@@ -158,33 +165,4 @@ func (e *env) listServices(opts servicesOptions) error {
 	ui.GroupedTable(groups, headers)
 	ui.Footer(plural(len(services), "service"), plural(len(names), "project"))
 	return nil
-}
-
-// hostInURL finds the host in URLs like postgres://user:pass@host.example.com/db
-var hostInURL = regexp.MustCompile(`://[^/]*@([^/:]+)`)
-
-// connectedApps returns the apps with an env var that holds the service URL
-// or its host.
-func connectedApps(apps []deploio.Obj, serviceURL string) []string {
-	if serviceURL == "" {
-		return nil
-	}
-	host := ""
-	if m := hostInURL.FindStringSubmatch(serviceURL); m != nil {
-		host = m[1]
-	}
-	var connected []string
-	for _, app := range apps {
-		for _, variable := range deploio.List(app, "spec", "forProvider", "config", "env") {
-			value := deploio.Str(variable, "value")
-			if value == "" {
-				continue
-			}
-			if strings.Contains(value, serviceURL) || (host != "" && strings.Contains(value, host)) {
-				connected = append(connected, deploio.Str(app, "metadata", "name"))
-				break
-			}
-		}
-	}
-	return connected
 }

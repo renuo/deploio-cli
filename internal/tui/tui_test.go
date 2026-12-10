@@ -65,10 +65,10 @@ func TestKeysTypedInOneBurstAreHandledOneByOne(t *testing.T) {
 
 func TestFilter(t *testing.T) {
 	m := keys(testModel(t), "/", "s", "h", "o", "enter")
-	if apps := m.visibleApps(); len(apps) != 1 || apps[0].Namespace != "acme-shop" {
-		t.Errorf("filter kept %v", apps)
+	if items := m.visibleItems(); len(items) != 1 || items[0].app.Namespace != "acme-shop" {
+		t.Errorf("filter kept %v", items)
 	}
-	if m = keys(m, "esc"); len(m.visibleApps()) != 3 {
+	if m = keys(m, "esc"); len(m.visibleItems()) != 3 {
 		t.Error("esc did not clear the filter")
 	}
 }
@@ -118,6 +118,10 @@ func TestActionsAskFirst(t *testing.T) {
 	if pause := m.confirm.change.Pause; pause == nil || !*pause {
 		t.Errorf("pause change is %+v", m.confirm.change)
 	}
+	m = keys(m, "esc", "H")
+	if basicAuth := m.confirm.change.BasicAuth; basicAuth == nil || !*basicAuth {
+		t.Errorf("basic auth change is %+v", m.confirm.change)
+	}
 }
 
 func TestPaletteFindsAppsAndActions(t *testing.T) {
@@ -131,16 +135,6 @@ func TestPaletteFindsAppsAndActions(t *testing.T) {
 	}
 	if matchScore("rb", "Retry build") == 0 || matchScore("xyz", "Retry build") != 0 {
 		t.Error("letters in order should match, others not")
-	}
-}
-
-func TestProjectsTabFiltersApps(t *testing.T) {
-	m := keys(testModel(t), "2")
-	m = send(m, listMsg{tab: tabProjects, columns: []column{{title: "PROJECT"}},
-		rows: [][]string{{"blog"}, {"shop"}}, objs: []deploio.Obj{{}, {}}})
-	m = keys(m, "j", "enter")
-	if m.tab != tabApps || len(m.visibleApps()) != 1 {
-		t.Errorf("tab %d with %d apps", m.tab, len(m.visibleApps()))
 	}
 }
 
@@ -160,5 +154,66 @@ func TestLogViewFiltersAndKeepsThePlace(t *testing.T) {
 	want := deploio.LogQuery{Project: "acme-shop", App: "main", Kind: "app", Follow: true, Lines: 500, NoLabels: true}
 	if got := logs.query(); !reflect.DeepEqual(got, want) {
 		t.Errorf("query is %+v", got)
+	}
+}
+
+func variablesPage(t *testing.T) Model {
+	t.Helper()
+	m := keys(testModel(t), "j", "j", "enter", "5")
+	return send(m, detailMsg{key: "acme-shop/main", app: deploio.Obj{"spec": map[string]any{"forProvider": map[string]any{
+		"config": map[string]any{"env": []any{
+			map[string]any{"name": "TOKEN", "value": "hunter2"},
+			map[string]any{"name": "API_URL", "value": "https://api.example"},
+		}},
+		"buildEnv": []any{map[string]any{"name": "NODE_ENV", "value": "production"}},
+	}}}})
+}
+
+func TestAddVariable(t *testing.T) {
+	m := keys(variablesPage(t), "a")
+	if m.dialog != dialogVariable {
+		t.Fatal("a did not open the form")
+	}
+	if m = keys(m, "enter"); m.dialog != dialogVariable || !strings.Contains(m.View(), "Type a name") {
+		t.Errorf("an empty name was accepted:\n%s", m.View())
+	}
+	m = keys(m, "R", "A", "I", "L", "S", "=", "j", "enter")
+	if m.dialog != dialogNone || !strings.Contains(m.View(), "Updating shop-main") {
+		t.Errorf("NAME=value was not saved:\n%s", m.View())
+	}
+
+	m = keys(m, "A", "D", "E", "B", "U", "G", "tab", "1")
+	if view := m.View(); !strings.Contains(view, "Add build variable") || !strings.Contains(view, "builds the app again") {
+		t.Errorf("build form is wrong:\n%s", view)
+	}
+	if m = keys(m, "esc"); m.dialog != dialogNone {
+		t.Error("esc did not close the form")
+	}
+}
+
+func TestEditAndRemoveVariable(t *testing.T) {
+	m := keys(variablesPage(t), "j", "e")
+	if view := m.View(); !strings.Contains(view, "Edit TOKEN") || strings.Contains(view, "hunter2") {
+		t.Fatalf("editing must name the variable and keep a hidden value hidden:\n%s", view)
+	}
+	m = keys(m, "esc", "v", "e")
+	if !strings.Contains(m.View(), "hunter2") || m.variable.value.Value() != "hunter2" {
+		t.Errorf("a shown value was not filled in:\n%s", m.View())
+	}
+
+	m = keys(m, "esc", "j", "d")
+	want := deploio.EnvChange{Name: "NODE_ENV", Build: true, Remove: true}
+	if m.dialog != dialogConfirm || len(m.confirm.change.Env) != 1 || m.confirm.change.Env[0] != want {
+		t.Errorf("remove asks for %+v", m.confirm.change)
+	}
+}
+
+func TestBasicAuthLoginIsShownAndCleared(t *testing.T) {
+	m := send(testModel(t), loginMsg{app: "shop-main", user: "main", password: "s3cret"})
+	if view := m.View(); m.dialog != dialogLogin || !strings.Contains(view, "s3cret") {
+		t.Fatalf("login is not shown:\n%s", view)
+	}
+	if m = keys(m, "esc"); m.dialog != dialogNone || m.login.password != "" {
+		t.Error("esc did not close the dialog and forget the password")
 	}
 }

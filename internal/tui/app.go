@@ -23,7 +23,7 @@ const (
 	pageTabCount
 )
 
-var pageTabNames = [pageTabCount]string{"Overview", "Activity", "Logs", "Metrics", "Variables"}
+var pageTabNames = [pageTabCount]string{"Overview", "Activity", "Logs", "Metrics", "ENV Variables"}
 
 const headerHeight = 6
 
@@ -48,7 +48,46 @@ type appPage struct {
 	offset [pageTabCount]int
 	reveal bool
 
+	// A draft holds new sizes, by process, and a new replica count that are
+	// not applied yet. resource is the selected process.
+	resource      int
+	drafting      bool
+	draftSizes    map[string]string
+	draftReplicas int
+
 	logs logView
+
+	// window is the period of the Metrics tab, an index of metricWindows.
+	window      int
+	metrics     *deploio.Metrics
+	metricsErr  error
+	metricsAt   time.Time
+	metricsBusy bool
+}
+
+func (p *appPage) loadMetrics(client *deploio.Client) tea.Cmd {
+	p.metricsBusy, p.metricsAt = true, time.Now()
+	return loadMetrics(client, p.app, metricWindows[p.window].length)
+}
+
+func (p *appPage) receiveMetrics(msg metricsMsg) {
+	if msg.key != appKey(p.app) || msg.window != metricWindows[p.window].length {
+		return
+	}
+	p.metricsBusy, p.metricsErr = false, msg.err
+	if msg.err == nil {
+		p.metrics = msg.metrics
+	}
+}
+
+// showWindow changes the period of the Metrics tab by step entries.
+func (p *appPage) showWindow(client *deploio.Client, step int) tea.Cmd {
+	next := max(0, min(p.window+step, len(metricWindows)-1))
+	if next == p.window {
+		return nil
+	}
+	p.window, p.metrics, p.metricsErr = next, nil, nil
+	return p.loadMetrics(client)
 }
 
 func (p *appPage) load(client *deploio.Client) tea.Cmd {
@@ -66,6 +105,7 @@ func (p *appPage) receive(msg tea.Msg) {
 		p.detailErr = msg.err
 		if msg.err == nil {
 			p.detail = msg.app
+			p.settle()
 		}
 	case buildsMsg:
 		if msg.key != key {
@@ -99,6 +139,7 @@ func (p *appPage) refreshSummary(apps []deploio.AppSummary) {
 	for _, app := range apps {
 		if appKey(app) == appKey(p.app) {
 			p.app, p.logs.app = app, app
+			p.settle()
 		}
 	}
 }
@@ -111,7 +152,7 @@ func (m *Model) openPage(app deploio.AppSummary, tab pageTab) tea.Cmd {
 	m.closePage()
 	m.filtering = false
 	m.filter.Blur()
-	page := &appPage{app: app, logs: newLogView(m.client, app)}
+	page := &appPage{app: app, logs: newLogView(m.client, app), window: defaultWindow}
 	page.logs.resize(m.logSize())
 	m.page = page
 	key := appKey(app)
@@ -142,6 +183,9 @@ func (m *Model) showPageTab(tab pageTab) tea.Cmd {
 	if tab == pageLogs && !m.page.logs.started {
 		return m.page.logs.start()
 	}
+	if tab == pageMetrics && !m.page.metricsBusy && time.Since(m.page.metricsAt) > metricsEvery {
+		return m.page.loadMetrics(m.client)
+	}
 	return nil
 }
 
@@ -159,6 +203,12 @@ func (m *Model) pageKey(msg tea.KeyMsg) tea.Cmd {
 			events.stop()
 			p.eventLogs = nil
 			return nil
+		}
+	}
+
+	if p.tab == pageOverview {
+		if cmd, ok := m.resourcesKey(msg.String()); ok {
+			return cmd
 		}
 	}
 
@@ -183,14 +233,14 @@ func (m *Model) pageKey(msg tea.KeyMsg) tea.Cmd {
 	switch p.tab {
 	case pageLogs:
 		switch msg.String() {
-		case "B", "R", "P", "S", "Z", "u", "w", "y", "c":
+		case "B", "R", "P", "S", "Z", "H", "h", "u", "w", "y", "c":
 			return m.actionKey(msg.String())
 		}
 		return p.logs.key(msg)
 	case pageActivity:
 		if p.eventLogs != nil {
 			switch msg.String() {
-			case "B", "R", "P", "S", "Z", "u", "w", "y", "c":
+			case "B", "R", "P", "S", "Z", "H", "h", "u", "w", "y", "c":
 				return m.actionKey(msg.String())
 			}
 			return p.eventLogs.key(msg)
@@ -203,9 +253,15 @@ func (m *Model) pageKey(msg tea.KeyMsg) tea.Cmd {
 			return p.eventLogs.start()
 		}
 	case pageVariables:
-		if msg.String() == "v" {
-			p.reveal = !p.reveal
-			return nil
+		if cmd, ok := m.variablesKey(msg.String()); ok {
+			return cmd
+		}
+	case pageMetrics:
+		switch msg.String() {
+		case "[":
+			return p.showWindow(m.client, -1)
+		case "]":
+			return p.showWindow(m.client, 1)
 		}
 		if m.scrollPage(msg.String()) {
 			return nil
@@ -375,10 +431,17 @@ func (m Model) pageHints() [][2]string {
 		}
 		keys = append(keys, [2]string{"enter", "show logs"}, [2]string{"B", "retry build"}, [2]string{"R", "retry release"})
 	case pageVariables:
-		keys = append(keys, [2]string{"v", "show/hide values"})
+		return append(keys, [2]string{"a", "add"}, [2]string{"A", "add build variable"}, [2]string{"e", "edit"},
+			[2]string{"d", "remove"}, [2]string{"v", "show/hide values"}, [2]string{":", "commands"}, [2]string{"?", "help"})
+	case pageMetrics:
+		keys = append(keys, [2]string{"[ ]", "period"}, [2]string{"↑↓", "scroll"})
 	default:
-		keys = append(keys, [2]string{"B", "retry build"}, [2]string{"R", "retry release"}, [2]string{"P", "pause"},
-			[2]string{"S", "scale"}, [2]string{"Z", "size"})
+		if m.page.drafting {
+			return [][2]string{{"enter", "apply"}, {"esc", "discard"}, {"↑↓", "process"}, {"+/-", "replicas"}, {"s", "size"}}
+		}
+		keys = append(keys, [2]string{"↑↓", "process"}, [2]string{"+/-", "replicas"}, [2]string{"s", "size"},
+			[2]string{"B", "retry build"},
+			[2]string{"R", "retry release"}, [2]string{"P", "pause"})
 	}
 	return append(keys, [2]string{"u", "open url"}, [2]string{":", "commands"}, [2]string{"?", "help"})
 }
@@ -432,7 +495,7 @@ func (m Model) overviewText() []string {
 	spec := deploio.Map(p.detail, "spec", "forProvider")
 	status := deploio.Map(p.detail, "status", "atProvider")
 
-	lines := []string{"", section("Git")}
+	lines := append(m.resourcesText(), "", section("Git"))
 	lines = append(lines, kv([][2]string{
 		{"URL", deploio.Str(spec, "git", "url")},
 		{"Revision", deploio.Str(spec, "git", "revision")},
@@ -547,46 +610,40 @@ func scalar(value any) string {
 }
 
 func (m Model) metricsText() []string {
-	lines := []string{"", section("CPU and memory per replica")}
-	lines = append(lines, m.usageLines(m.page.app, m.width-2, true)...)
-	return append(lines, " "+sMuted.Render("Read every 5 seconds while this page is open. The graphs start when you open the app;"),
-		" "+sMuted.Render("for longer periods open the app in the Cockpit with w."))
-}
-
-func (m Model) variablesText() []string {
 	p := m.page
-	if p.detail == nil {
-		return m.waiting(p.detailErr, "variables")
-	}
-	spec := deploio.Map(p.detail, "spec", "forProvider")
-	hint := "Values are hidden. Press v to show them."
-	if p.reveal {
-		hint = "Values are shown. Press v to hide them."
-	}
-	lines := []string{"", " " + sMuted.Render(hint)}
-	for _, group := range [][2]string{{"Runtime", "config"}, {"Build", ""}} {
-		var vars []any
-		if group[1] == "" {
-			vars = deploio.List(spec, "buildEnv")
-		} else {
-			vars = deploio.List(spec, group[1], "env")
+	width := m.width - 2
+	lines := []string{"", section("Replicas now")}
+	lines = append(lines, m.usageLines(p.app, width)...)
+
+	window := metricWindows[p.window]
+	periods := make([]string, len(metricWindows))
+	for i, w := range metricWindows {
+		periods[i] = sTabOff.Render(w.name)
+		if i == p.window {
+			periods[i] = sTabOn.Render(w.name)
 		}
-		lines = append(lines, "", section(fmt.Sprintf("%s (%d)", group[0], len(vars))))
-		rows := make([][2]string, 0, len(vars))
-		width := 0
-		for _, raw := range vars {
-			name, value := deploio.Str(raw, "name"), deploio.Str(raw, "value")
-			if !p.reveal {
-				value = sFaint.Render("••••••••")
-			}
-			rows = append(rows, [2]string{name, value})
-			width = max(width, lipgloss.Width(name))
-		}
-		sort.SliceStable(rows, func(i, j int) bool { return rows[i][0] < rows[j][0] })
-		if len(rows) == 0 {
-			lines = append(lines, " "+sMuted.Render("None."))
-		}
-		lines = append(lines, kv(rows, min(width, 44))...)
 	}
-	return append(lines, "")
+	state := ""
+	switch {
+	case p.metricsBusy:
+		state = m.spinner.View() + sMuted.Render(" reading")
+	case p.metrics != nil && p.metrics.Restarts >= 1:
+		state = sWarn.Render(plural(int(p.metrics.Restarts), "restart") + " in this period")
+	case p.metrics != nil:
+		state = sMuted.Render("no restarts in this period")
+	}
+	lines = append(lines, "", section("History")+"  "+strings.Join(periods, "")+"  "+state, "")
+
+	switch {
+	case p.metricsErr != nil && p.metrics == nil:
+		return append(lines, " "+sBad.Render(fit(firstLine(p.metricsErr.Error()), width-2)))
+	case p.metrics == nil:
+		return lines
+	}
+	for _, line := range chartGrid(metricCharts(p.metrics), p.metrics.From, p.metrics.To, window.labels, width-2) {
+		lines = append(lines, " "+line)
+	}
+	return append(lines,
+		" "+sMuted.Render("Requests and response time are measured at the load balancer. The response time is the"),
+		" "+sMuted.Render("average of the last 1024 requests. Max and avg are over all replicas."))
 }

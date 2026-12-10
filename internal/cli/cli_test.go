@@ -2,6 +2,8 @@ package cli
 
 import (
 	apps "github.com/ninech/apis/apps/v1alpha1"
+	meta "github.com/ninech/apis/meta/v1alpha1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"bytes"
@@ -37,7 +39,12 @@ func run(t *testing.T, setup deploiotest.Setup, args ...string) (stdout, stderr 
 func shop() deploiotest.Setup {
 	app := &apps.Application{ObjectMeta: metav1.ObjectMeta{Name: "main", Namespace: "acme-shop"}}
 	app.Spec.ForProvider.Config.Size = "mini"
-	return deploiotest.Setup{Objects: append(deploiotest.Projects("acme-shop"), app)}
+	app.Status.AtProvider.BasicAuthSecret = &meta.LocalReference{Name: "main-basic-auth"}
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "main-basic-auth", Namespace: "acme-shop"},
+		Data:       map[string][]byte{"basicAuthUsername": []byte("main"), "basicAuthPassword": []byte("s3cret")},
+	}
+	return deploiotest.Setup{Objects: append(deploiotest.Projects("acme-shop"), app, secret)}
 }
 
 func TestOutputOfCommands(t *testing.T) {
@@ -55,6 +62,10 @@ func TestOutputOfCommands(t *testing.T) {
 		"Tagged acme-shop with web":      {"projects", "tag", "shop", "web"},
 		"Removed web from acme-shop":     {"projects", "untag", "shop", "web"},
 		"Switched to organization other": {"orgs", "set", "other"},
+		"Dry run: would enable basic auth for acme-shop-main": {"apps", "basic-auth", "enable", "-a", "shop-main", "--dry-run"},
+		"Basic auth enabled for acme-shop-main":               {"apps", "basic-auth", "enable", "-a", "shop-main"},
+		"Basic auth disabled for acme-shop-main":              {"apps", "basic-auth", "disable", "-a", "shop-main"},
+		"s3cret":                                              {"apps", "basic-auth", "-a", "shop-main"},
 	}
 	for want, args := range cases {
 		stdout, stderr, err := run(t, shop(), args...)
@@ -131,24 +142,5 @@ func TestSizesAndTimes(t *testing.T) {
 	}
 	if got := formatTimestamp(""); got != "-" {
 		t.Errorf("formatTimestamp(\"\") = %q", got)
-	}
-}
-
-func TestConnectedApps(t *testing.T) {
-	app := func(name, value string) map[string]any {
-		return map[string]any{
-			"metadata": map[string]any{"name": name},
-			"spec": map[string]any{"forProvider": map[string]any{"config": map[string]any{
-				"env": []any{map[string]any{"name": "DATABASE_URL", "value": value}},
-			}}},
-		}
-	}
-	apps := []map[string]any{
-		app("main", "postgres://other:pw@db.example.com/shop"),
-		app("develop", "postgres://user:pw@elsewhere.example.com/shop"),
-	}
-	got := connectedApps(apps, "postgres://user:pw@db.example.com/shop")
-	if len(got) != 1 || got[0] != "main" {
-		t.Fatalf("connected = %v, want [main]", got)
 	}
 }

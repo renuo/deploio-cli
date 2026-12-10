@@ -3,46 +3,39 @@ package tui
 import (
 	"fmt"
 	"strings"
-	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/renuo/deploio-cli/internal/deploio"
+	"github.com/renuo/deploio-cli/internal/resolve"
 )
 
-// appLine is one line of the grouped app list: a project header or an app.
-type appLine struct {
+// listLine is one line of the grouped list: a project header or an item.
+type listLine struct {
 	header string
 	index  int
 }
 
-// visibleApps are the apps that match the filter.
-func (m Model) visibleApps() []deploio.AppSummary {
+// visibleItems are the apps and services that match the filter.
+func (m Model) visibleItems() []item {
 	query := strings.ToLower(strings.TrimSpace(m.filter.Value()))
 	if query == "" {
-		return m.apps
+		return m.items
 	}
-	var out []deploio.AppSummary
-	for _, app := range m.apps {
-		if matches(query, m.appName(app), app.GitURL, strings.Join(app.Hosts, " "), appState(app)) {
-			out = append(out, app)
+	var out []item
+	for _, it := range m.items {
+		found := false
+		if service := it.service; service != nil {
+			found = matches(query, m.serviceName(service), serviceLabel(deploio.Str(service, "_type")), serviceState(service))
+		} else {
+			found = matches(query, m.appName(it.app), it.app.GitURL, strings.Join(it.app.Hosts, " "), appState(it.app))
+		}
+		if found {
+			out = append(out, it)
 		}
 	}
 	return out
-}
-
-// visibleRows are the rows of a table tab that match the filter, with the
-// position each one has in the unfiltered list.
-func (m Model) visibleRows(t homeTab) (rows [][]string, positions []int) {
-	query := strings.ToLower(strings.TrimSpace(m.filter.Value()))
-	for i, row := range m.lists[t].rows {
-		if query == "" || matches(query, row...) {
-			rows = append(rows, row)
-			positions = append(positions, i)
-		}
-	}
-	return rows, positions
 }
 
 // matches reports whether every word of query is found in the fields.
@@ -56,46 +49,52 @@ func matches(query string, fields ...string) bool {
 	return true
 }
 
-func (m Model) appLines(apps []deploio.AppSummary) []appLine {
-	var lines []appLine
+func (m Model) listLines(items []item) []listLine {
+	var lines []listLine
 	last := "\x00"
-	for i, app := range apps {
-		if project := m.project(app); project != last {
-			lines = append(lines, appLine{header: project, index: -1})
+	for i, it := range items {
+		if project := resolve.ProjectFromNamespace(m.org, it.namespace()); project != last {
+			lines = append(lines, listLine{header: project, index: -1})
 			last = project
 		}
-		lines = append(lines, appLine{index: i})
+		lines = append(lines, listLine{index: i})
 	}
 	return lines
 }
 
 func (m Model) count() int {
 	if m.tab == tabApps {
-		return len(m.visibleApps())
+		return len(m.visibleItems())
 	}
-	rows, _ := m.visibleRows(m.tab)
-	return len(rows)
+	lines, _ := m.billLines()
+	return len(lines)
+}
+
+// selected is the app or service under the cursor of the grouped list.
+func (m Model) selected() (item, bool) {
+	items := m.visibleItems()
+	if i := m.cursor[tabApps]; i >= 0 && i < len(items) {
+		return items[i], true
+	}
+	return item{}, false
 }
 
 func (m Model) selectedApp() (deploio.AppSummary, bool) {
-	apps := m.visibleApps()
-	if i := m.cursor[tabApps]; i >= 0 && i < len(apps) {
-		return apps[i], true
-	}
-	return deploio.AppSummary{}, false
+	it, ok := m.selected()
+	return it.app, ok && it.service == nil
 }
 
-func (m Model) selectedAppKey() string {
-	if app, ok := m.selectedApp(); ok {
-		return appKey(app)
+func (m Model) selectedKey() string {
+	if it, ok := m.selected(); ok {
+		return it.key()
 	}
 	return ""
 }
 
-// restoreApp puts the cursor back on the app it was on before a reload.
-func (m *Model) restoreApp(key string) {
-	for i, app := range m.visibleApps() {
-		if appKey(app) == key {
+// restore puts the cursor back on the row it was on before a reload.
+func (m *Model) restore(key string) {
+	for i, it := range m.visibleItems() {
+		if it.key() == key {
 			m.cursor[tabApps] = i
 			return
 		}
@@ -110,10 +109,10 @@ func (m *Model) clamp() {
 	m.cursor[t] = max(0, min(m.cursor[t], m.count()-1))
 	page := m.bodyHeight() - 2
 	if t != tabApps {
-		m.offset[t] = scrollTo(m.cursor[t], m.offset[t], page-1, m.count())
+		m.offset[t] = scrollTo(m.cursor[t], m.offset[t], page, m.count())
 		return
 	}
-	lines := m.appLines(m.visibleApps())
+	lines := m.listLines(m.visibleItems())
 	at := 0
 	for i, line := range lines {
 		if line.index == m.cursor[t] {
@@ -174,7 +173,7 @@ func (m *Model) homeKey(msg tea.KeyMsg) tea.Cmd {
 		return m.showTab((m.tab + 1) % tabCount)
 	case "shift+tab", "left":
 		return m.showTab((m.tab + tabCount - 1) % tabCount)
-	case "1", "2", "3", "4":
+	case "1", "2":
 		return m.showTab(homeTab(key[0] - '1'))
 	case "down", "j":
 		return move(m.cursor[m.tab] + 1)
@@ -194,6 +193,7 @@ func (m *Model) homeKey(msg tea.KeyMsg) tea.Cmd {
 		if m.tab == tabApps {
 			return m.actionKey(key)
 		}
+		return m.billingKey(key)
 	}
 	return nil
 }
@@ -201,46 +201,21 @@ func (m *Model) homeKey(msg tea.KeyMsg) tea.Cmd {
 func (m *Model) showTab(t homeTab) tea.Cmd {
 	m.tab = t
 	m.clamp()
-	if t == tabApps {
-		return m.usageSoon()
-	}
-	if list := m.lists[t]; !list.loading && time.Since(list.loaded) > refreshEvery {
-		return m.loadTab(t)
-	}
-	return nil
+	return m.usageSoon()
 }
 
 // openSelected acts on enter for the row under the cursor.
 func (m *Model) openSelected() tea.Cmd {
-	if m.tab == tabApps {
-		if app, ok := m.selectedApp(); ok {
-			return m.openPage(app, pageOverview)
-		}
-		return nil
+	it, ok := m.selected()
+	if m.tab == tabBilling {
+		it, ok = m.billedItem()
 	}
-	rows, positions := m.visibleRows(m.tab)
-	i := m.cursor[m.tab]
-	if i < 0 || i >= len(rows) {
-		return nil
-	}
-	obj := m.lists[m.tab].objs[positions[i]]
-	switch m.tab {
-	case tabProjects:
-		m.filter.SetValue(rows[i][0] + "-")
-		m.tab = tabApps
-		m.cursor[tabApps], m.offset[tabApps] = 0, 0
-		m.clamp()
-		return m.usageSoon()
-	case tabBuilds:
-		name := deploio.Str(obj, "metadata", "labels", "application.apps.nine.ch/name")
-		app, ok := m.findApp(deploio.Str(obj, "metadata", "namespace"), name)
-		if !ok {
-			return m.notify("The app of this build is gone", true)
-		}
-		cmd := m.openPage(app, pageActivity)
-		m.eventLogs(event{build: true, name: deploio.Str(obj, "metadata", "name"), at: created(obj),
-			status: deploio.Str(obj, "status", "atProvider", "buildStatus")})
-		return tea.Batch(cmd, m.page.eventLogs.start())
+	switch {
+	case !ok:
+	case it.service != nil:
+		m.openService(it.service)
+	default:
+		return m.openPage(it.app, pageOverview)
 	}
 	return nil
 }
@@ -296,6 +271,9 @@ func (m Model) titleBar(crumbs ...string) string {
 	if paused > 0 {
 		parts = append(parts, sMuted.Render(fmt.Sprintf("◌ %d", paused)))
 	}
+	if len(m.services) > 0 {
+		parts = append(parts, sMuted.Render(plural(len(m.services), "service")))
+	}
 	switch {
 	case m.appsLoading:
 		parts = append(parts, m.spinner.View()+sMuted.Render(" loading"))
@@ -345,15 +323,18 @@ func (m Model) homeHints() [][2]string {
 		return [][2]string{{"enter", "keep filter"}, {"esc", "clear"}}
 	}
 	keys := [][2]string{{"↑↓", "move"}, {"enter", "open"}, {"/", "filter"}, {"tab", "next tab"}}
-	if m.tab == tabApps {
+	if m.tab == tabBilling {
+		keys = append(keys, [2]string{"p", "by project"}, [2]string{"l", "by label"}, [2]string{"d", "details"})
+	}
+	if _, ok := m.selectedApp(); ok && m.tab == tabApps {
 		keys = append(keys, [2]string{"l", "logs"}, [2]string{"u", "open url"}, [2]string{"B", "retry build"})
 	}
 	return append(keys, [2]string{":", "commands"}, [2]string{"o", "org"}, [2]string{"?", "help"}, [2]string{"q", "quit"})
 }
 
 func (m Model) homeBody(height int) string {
-	if m.tab != tabApps {
-		return m.listPanel(height)
+	if m.tab == tabBilling {
+		return m.billingPanel(height)
 	}
 	if m.width < 96 {
 		return m.appsPanel(m.width, height)
@@ -362,31 +343,22 @@ func (m Model) homeBody(height int) string {
 	return lipgloss.JoinHorizontal(lipgloss.Top, m.appsPanel(left, height), m.previewPanel(m.width-left, height))
 }
 
-func (m Model) listPanel(height int) string {
-	list := m.lists[m.tab]
-	rows, _ := m.visibleRows(m.tab)
-	title := fmt.Sprintf("%s (%d)", tabNames[m.tab], len(rows))
-	inner := m.width - 2
-
-	var body []string
-	switch {
-	case list.err != nil && len(list.rows) == 0:
-		body = []string{"", sBad.Render(" " + firstLine(list.err.Error()))}
-	case list.loading && len(list.rows) == 0:
-		body = []string{"", " " + m.spinner.View() + sMuted.Render(" Loading "+strings.ToLower(tabNames[m.tab])+"…")}
-	default:
-		body = grid(list.columns, rows, m.cursor[m.tab], m.offset[m.tab], inner, height-2, "Nothing here.")
-	}
-	return panel(title, strings.Join(body, "\n"), m.width, height, true)
-}
-
 func (m Model) appsPanel(width, height int) string {
-	apps := m.visibleApps()
+	items := m.visibleItems()
 	inner := width - 2
-	title := fmt.Sprintf("Apps (%d)", len(apps))
+	title := fmt.Sprintf("Apps (%d)", len(items))
+	if services := len(m.services); services > 0 {
+		shown := 0
+		for _, it := range items {
+			if it.service != nil {
+				shown++
+			}
+		}
+		title = fmt.Sprintf("Apps (%d) · Services (%d)", len(items)-shown, shown)
+	}
 
-	if len(apps) == 0 {
-		text := "No apps match the filter."
+	if len(items) == 0 {
+		text := "Nothing matches the filter."
 		switch {
 		case m.appsLoading:
 			text = "Loading apps…"
@@ -398,13 +370,19 @@ func (m Model) appsPanel(width, height int) string {
 		return panel(title, "\n "+sMuted.Render(text), width, height, true)
 	}
 
+	// A service row has its kind where an app row has its state, so the sizes
+	// and prices of both line up. A nested row gives two cells to its indent.
 	nameWidth := 0
-	for _, app := range apps {
-		nameWidth = max(nameWidth, lipgloss.Width(app.Name))
+	for _, it := range items {
+		width := lipgloss.Width(it.name())
+		if it.nested {
+			width += 2
+		}
+		nameWidth = max(nameWidth, width)
 	}
-	nameWidth = min(nameWidth, max(12, inner-42))
+	nameWidth = min(nameWidth, max(12, inner-48))
 
-	lines := m.appLines(apps)
+	lines := m.listLines(items)
 	var body []string
 	for i := m.offset[tabApps]; i < len(lines) && len(body) < height-2; i++ {
 		line := lines[i]
@@ -412,37 +390,59 @@ func (m Model) appsPanel(width, height int) string {
 			body = append(body, " "+sMuted.Render(fit(strings.ToUpper(line.header), inner-2)))
 			continue
 		}
-		app := apps[line.index]
-		word := appState(app)
-		size := fmt.Sprintf("%s ×%d", app.Size, app.Replicas)
-		cost := ""
-		if price, ok := m.appCost(app); ok {
-			cost = money(price)
-		}
-		if line.index == m.cursor[tabApps] {
-			text := fmt.Sprintf("   ● %s  %s  %s  %s", fit(app.Name, nameWidth), fit(word, 9), fit(size, 14), cost)
-			if word == "paused" {
-				text = strings.Replace(text, "●", "◌", 1)
+		it := items[line.index]
+		selected := line.index == m.cursor[tabApps]
+
+		if service := it.service; service != nil {
+			word := serviceState(service)
+			kind, _ := serviceKind(deploio.Str(service, "_type"))
+			indent, room := "   ", nameWidth
+			if it.nested {
+				indent, room = "     ", nameWidth-2
 			}
-			body = append(body, sSelected.Render(fit(text, inner)))
+			name, detail, cost := fit(it.name(), room), fit(serviceDetail(service), 17), "  "+priceCell(m.itemCost(it))+" "
+			if selected {
+				text := fmt.Sprintf("%s▪ %s  %s  %s", indent, fit(kind, 9), name, detail)
+				body = append(body, sSelected.Render(spread(text, cost, inner)))
+				continue
+			}
+			body = append(body, spread(fmt.Sprintf("%s%s %s  %s  %s", indent, stateStyle(word).Render("▪"),
+				sInfo.Render(fit(kind, 9)), sMuted.Render(name), sMuted.Render(detail)), sMuted.Render(cost), inner))
 			continue
 		}
-		body = append(body, fit(fmt.Sprintf("   %s %s  %s  %s  %s", dot(word), fit(app.Name, nameWidth),
-			stateStyle(word).Render(fit(word, 9)), sMuted.Render(fit(size, 14)), sMuted.Render(cost)), inner))
+
+		word, detail := appState(it.app), fmt.Sprintf("%s ×%d", it.app.Size, it.app.Replicas)
+		cost := "  " + priceCell(m.itemCost(it)) + " "
+		if selected {
+			mark := "●"
+			if word == "paused" {
+				mark = "◌"
+			}
+			text := fmt.Sprintf("   %s %s  %s  %s", mark, fit(it.name(), nameWidth), fit(word, 9), fit(detail, 17))
+			body = append(body, sSelected.Render(spread(text, cost, inner)))
+			continue
+		}
+		body = append(body, spread(fmt.Sprintf("   %s %s  %s  %s", dot(word), sBold.Render(fit(it.name(), nameWidth)),
+			stateStyle(word).Render(fit(word, 9)), sMuted.Render(fit(detail, 17))), sMuted.Render(cost), inner))
 	}
 	return panel(title, strings.Join(body, "\n"), width, height, true)
 }
 
 func (m Model) previewPanel(width, height int) string {
-	app, ok := m.selectedApp()
+	it, ok := m.selected()
 	if !ok {
 		return panel("", "", width, height, false)
 	}
+	if it.service != nil {
+		lines := append([]string{""}, kv(m.serviceRows(it.service), 9)...)
+		return panel(m.serviceName(it.service), strings.Join(lines, "\n"), width, height, false)
+	}
+	app := it.app
 	inner := width - 2
 	lines := []string{""}
 	lines = append(lines, kv(m.summaryRows(app), 9)...)
 	lines = append(lines, "", " "+sTitle.Render("Replicas"))
-	lines = append(lines, m.usageLines(app, inner, false)...)
+	lines = append(lines, m.usageLines(app, inner)...)
 	lines = append(lines, "", " "+sMuted.Render("enter opens the app · l shows its logs"))
 	return panel(m.appName(app), strings.Join(lines, "\n"), width, height, false)
 }
@@ -478,9 +478,8 @@ func (m Model) summaryRows(app deploio.AppSummary) [][2]string {
 	)
 }
 
-// usageLines shows CPU and memory per replica. With history it adds the
-// readings taken while the dashboard was open.
-func (m Model) usageLines(app deploio.AppSummary, width int, history bool) []string {
+// usageLines shows the CPU and memory each replica uses right now.
+func (m Model) usageLines(app deploio.AppSummary, width int) []string {
 	entry, ok := m.usage[appKey(app)]
 	switch {
 	case app.Paused:
@@ -506,12 +505,6 @@ func (m Model) usageLines(app deploio.AppSummary, width int, history bool) []str
 			fmt.Sprintf("   %s %s %5.1f%%  %s", sMuted.Render("cpu"), meter(r.CPUPercent, bar), r.CPUPercent, sMuted.Render(r.CPU)),
 			fmt.Sprintf("   %s %s %5.1f%%  %s", sMuted.Render("mem"), meter(r.MemoryPercent, bar), r.MemoryPercent,
 				sMuted.Render(r.Memory)))
-		if history {
-			graph := max(10, min(60, width-12))
-			lines = append(lines,
-				"   "+sMuted.Render("cpu ")+sInfo.Render(sparkline(entry.cpu[r.Name], graph, 100)),
-				"   "+sMuted.Render("mem ")+sAccent.Render(sparkline(entry.memory[r.Name], graph, 100)), "")
-		}
 	}
 	return lines
 }

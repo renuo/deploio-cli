@@ -1,10 +1,10 @@
 package tui
 
 import (
+	"context"
 	"fmt"
-	"sort"
-	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -12,7 +12,6 @@ import (
 
 	"github.com/renuo/deploio-cli/internal/deploio"
 	"github.com/renuo/deploio-cli/internal/prices"
-	"github.com/renuo/deploio-cli/internal/resolve"
 )
 
 type (
@@ -26,16 +25,23 @@ type (
 		err    error
 	}
 	pricesMsg struct{ list *prices.List }
-	listMsg   struct {
-		tab     homeTab
-		columns []column
-		rows    [][]string
-		objs    []deploio.Obj
-		err     error
+	// connectionsMsg holds the apps that use each service, by service key.
+	connectionsMsg struct{ apps map[string][]string }
+	servicesMsg    struct{ services []deploio.Obj }
+	// projectsMsg holds the projects by name.
+	projectsMsg struct {
+		projects map[string]deploio.Obj
+		err      error
 	}
 	usageTickMsg struct{ key string }
 	pageTickMsg  struct{ key string }
-	usageMsg     struct {
+	metricsMsg   struct {
+		key     string
+		window  time.Duration
+		metrics *deploio.Metrics
+		err     error
+	}
+	usageMsg struct {
 		key      string
 		replicas []replica
 		err      error
@@ -55,6 +61,13 @@ type (
 		releases []deploio.Obj
 		err      error
 	}
+	// loginMsg holds the basic auth user and password of an app.
+	loginMsg struct {
+		app      string
+		user     string
+		password string
+		err      error
+	}
 	// actionMsg reports the end of something the user started.
 	actionMsg struct {
 		key  string
@@ -68,35 +81,12 @@ type (
 
 type replica = deploio.Replica
 
-// usage is the latest reading for an app plus the readings taken since the
-// dashboard was opened.
+// usage is the latest reading of what the replicas of an app use.
 type usage struct {
 	replicas []replica
-	cpu      map[string][]float64
-	memory   map[string][]float64
 	fetched  time.Time
 	loading  bool
 	err      error
-}
-
-const maxSamples = 240
-
-func (u *usage) record(replicas []replica) {
-	u.replicas = replicas
-	if u.cpu == nil {
-		u.cpu, u.memory = map[string][]float64{}, map[string][]float64{}
-	}
-	for _, r := range replicas {
-		u.cpu[r.Name] = tail(append(u.cpu[r.Name], r.CPUPercent), maxSamples)
-		u.memory[r.Name] = tail(append(u.memory[r.Name], r.MemoryPercent), maxSamples)
-	}
-}
-
-func tail(values []float64, n int) []float64 {
-	if len(values) > n {
-		return values[len(values)-n:]
-	}
-	return values
 }
 
 func loadOrgs(client *deploio.Client) tea.Cmd {
@@ -134,6 +124,15 @@ func loadUsage(client *deploio.Client, app deploio.AppSummary) tea.Cmd {
 	}
 }
 
+func loadMetrics(client *deploio.Client, app deploio.AppSummary, window time.Duration) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		metrics, err := client.AppMetrics(ctx, app.Namespace, app.Name, window)
+		return metricsMsg{appKey(app), window, metrics, err}
+	}
+}
+
 func loadDetail(client *deploio.Client, app deploio.AppSummary) tea.Cmd {
 	return func() tea.Msg {
 		detail, err := client.GetApp(app.Namespace, app.Name)
@@ -162,99 +161,72 @@ func updateApp(client *deploio.Client, app deploio.AppSummary, done string, chan
 	}
 }
 
+func loadLogin(client *deploio.Client, app deploio.AppSummary, label string) tea.Cmd {
+	return func() tea.Msg {
+		user, password, err := client.BasicAuth(app.Namespace, app.Name)
+		return loginMsg{label, user, password, err}
+	}
+}
+
 func muted(string) lipgloss.Style { return sMuted }
 
-func loadProjects(client *deploio.Client, org string) tea.Cmd {
+func loadProjects(client *deploio.Client) tea.Cmd {
 	return func() tea.Msg {
 		projects, err := client.GetProjects("")
-		apps, _ := client.GetAllApps()
-		list := prices.Fetch(client.Cache)
+		byName := make(map[string]deploio.Obj, len(projects))
+		for _, project := range projects {
+			byName[deploio.Str(project, "metadata", "name")] = project
+		}
+		return projectsMsg{byName, err}
+	}
+}
 
-		count, cost := map[string]int{}, map[string]float64{}
+func loadServices(client *deploio.Client) tea.Cmd {
+	return func() tea.Msg { return servicesMsg{client.GetAllServices("")} }
+}
+
+// loadConnections finds the apps that use each service: the ones with the URL
+// of the service in their env vars. A URL takes a few API calls.
+func loadConnections(client *deploio.Client, services []deploio.Obj) tea.Cmd {
+	return func() tea.Msg {
+		urls := make([]string, len(services))
+		var wg sync.WaitGroup
+		slots := make(chan struct{}, 8)
+		for i, service := range services {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				slots <- struct{}{}
+				defer func() { <-slots }()
+				urls[i] = client.GetServiceConnectionString(deploio.Str(service, "_type"),
+					deploio.Str(service, "metadata", "name"), deploio.Str(service, "metadata", "namespace"))
+			}()
+		}
+		wg.Wait()
+
+		apps, _ := client.GetAllApps()
+		appsIn, servicesIn := map[string][]deploio.Obj{}, map[string][]int{}
 		for _, app := range apps {
 			namespace := deploio.Str(app, "metadata", "namespace")
-			count[namespace]++
-			price, _ := list.ForApp(app)
-			cost[namespace] += price
+			appsIn[namespace] = append(appsIn[namespace], app)
 		}
-
-		sort.SliceStable(projects, func(i, j int) bool {
-			return deploio.Str(projects[i], "metadata", "name") < deploio.Str(projects[j], "metadata", "name")
-		})
-		rows := make([][]string, len(projects))
-		for i, project := range projects {
-			name := deploio.Str(project, "metadata", "name")
-			rows[i] = []string{
-				resolve.ProjectFromNamespace(org, name),
-				deploio.Str(project, "spec", "displayName"),
-				strconv.Itoa(count[name]),
-				money(cost[name]),
-				strings.Join(deploio.ProjectTags(project), ", "),
-			}
-		}
-		return listMsg{tab: tabProjects, rows: rows, objs: projects, err: err, columns: []column{
-			{title: "PROJECT", max: 40}, {title: "DISPLAY NAME", max: 36}, {title: "APPS"},
-			{title: "APPS / MONTH", style: muted}, {title: "TAGS", style: muted},
-		}}
-	}
-}
-
-func loadServices(client *deploio.Client, org string) tea.Cmd {
-	return func() tea.Msg {
-		services := client.GetAllServices("")
-		list := prices.Fetch(client.Cache)
-		name := func(o deploio.Obj) string {
-			return deploio.Str(o, "metadata", "namespace") + "/" + deploio.Str(o, "metadata", "name")
-		}
-		sort.SliceStable(services, func(i, j int) bool { return name(services[i]) < name(services[j]) })
-
-		rows := make([][]string, len(services))
 		for i, service := range services {
-			kind := deploio.Str(service, "_type")
-			forProvider := deploio.Map(service, "spec", "forProvider")
-			size := deploio.First(deploio.Str(forProvider, "machineType"), deploio.Str(forProvider, "singleDBMachineType"),
-				deploio.Str(forProvider, "memorySize"), "-")
-			price, known := list.ForService(kind, service)
-			cost := "-"
-			if known && price > 0 {
-				cost = money(price)
+			namespace := deploio.Str(service, "metadata", "namespace")
+			servicesIn[namespace] = append(servicesIn[namespace], i)
+		}
+		connected := map[string][]string{}
+		for namespace, positions := range servicesIn {
+			projectURLs := make([]string, len(positions))
+			for j, i := range positions {
+				projectURLs[j] = urls[i]
 			}
-			rows[i] = []string{
-				deploio.Str(service, "metadata", "name"),
-				resolve.ProjectFromNamespace(org, deploio.Str(service, "metadata", "namespace")),
-				serviceLabel(kind),
-				deploio.First(deploio.Str(forProvider, "version"), "-"),
-				size,
-				readyWord(deploio.Condition(service, "Ready")),
-				cost,
+			for j, names := range deploio.ConnectedApps(appsIn[namespace], projectURLs) {
+				if len(names) > 0 {
+					connected[serviceKey(services[positions[j]])] = names
+				}
 			}
 		}
-		return listMsg{tab: tabServices, rows: rows, objs: services, columns: []column{
-			{title: "SERVICE", max: 44}, {title: "PROJECT", max: 32}, {title: "TYPE", style: muted},
-			{title: "VERSION", style: muted}, {title: "SIZE", style: muted}, {title: "STATUS", style: stateStyle},
-			{title: "PER MONTH", style: muted},
-		}}
-	}
-}
-
-func loadBuilds(client *deploio.Client, org string) tea.Cmd {
-	return func() tea.Msg {
-		builds, err := client.GetAllBuilds()
-		rows := make([][]string, len(builds))
-		for i, build := range builds {
-			app := deploio.Str(build, "metadata", "labels", "application.apps.nine.ch/name")
-			rows[i] = []string{
-				resolve.ShortName(org, deploio.Str(build, "metadata", "namespace"), app),
-				deploio.Str(build, "metadata", "name"),
-				deploio.Str(build, "status", "atProvider", "buildStatus"),
-				shortRevision(deploio.Str(build, "spec", "forProvider", "sourceConfig", "git", "revision")),
-				ago(deploio.Str(build, "metadata", "creationTimestamp")),
-			}
-		}
-		return listMsg{tab: tabBuilds, rows: rows, objs: builds, err: err, columns: []column{
-			{title: "APP", max: 48}, {title: "BUILD", max: 40}, {title: "STATUS", style: stateStyle},
-			{title: "REVISION", max: 28, style: muted}, {title: "CREATED", style: muted},
-		}}
+		return connectionsMsg{connected}
 	}
 }
 
@@ -262,6 +234,8 @@ func serviceLabel(kind string) string {
 	switch kind {
 	case "keyvaluestore":
 		return "key-value store"
+	case "cloudvm":
+		return "cloud VM"
 	case "postgres":
 		return "postgres"
 	case "postgresdatabases":

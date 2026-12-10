@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -35,6 +36,17 @@ func newApps(e *env) *cobra.Command {
 		Short: "Show app details",
 		Args:  cobra.NoArgs,
 		RunE:  func(*cobra.Command, []string) error { return e.appInfo() },
+	}, &cobra.Command{
+		Use:       "basic-auth [enable|disable]",
+		Short:     "Show the basic auth user and password of an app, or turn basic auth on or off",
+		Args:      cobra.MatchAll(cobra.MaximumNArgs(1), cobra.OnlyValidArgs),
+		ValidArgs: []string{"enable", "disable"},
+		RunE: func(_ *cobra.Command, args []string) error {
+			if len(args) == 0 {
+				return e.showBasicAuth()
+			}
+			return e.setBasicAuth(args[0] == "enable")
+		},
 	})
 	return cmd
 }
@@ -139,6 +151,7 @@ func (e *env) appInfo() error {
 		{"Size", deploio.AppSize(app)},
 		{"Replicas", strconv.Itoa(deploio.AppReplicas(app))},
 		{"Port", ui.Presence(deploio.Str(forProvider, "config", "port"), "8080")},
+		{"Basic Auth", basicAuth(deploio.Dig(forProvider, "config", "enableBasicAuth"))},
 	}, nil)
 
 	url := "-"
@@ -186,6 +199,73 @@ func (e *env) appInfo() error {
 	return nil
 }
 
+func (e *env) showBasicAuth() error {
+	if err := e.setup(); err != nil {
+		return err
+	}
+	ref, err := e.resolveApp()
+	if err != nil {
+		return err
+	}
+	var state any
+	var user, password string
+	_, err = load("Loading basic auth", func() (struct{}, error) {
+		app, err := e.client.GetApp(ref.Project, ref.Name)
+		if err != nil {
+			return struct{}{}, err
+		}
+		state = deploio.Dig(app, "spec", "forProvider", "config", "enableBasicAuth")
+		user, password, err = e.client.BasicAuth(ref.Project, ref.Name)
+		return struct{}{}, err
+	})
+	if err != nil && !errors.Is(err, deploio.ErrNoBasicAuth) {
+		return err
+	}
+	if e.json {
+		return printJSON(map[string]any{"enabled": state == true, "username": user, "password": password})
+	}
+
+	ui.Title(ref.FullName(), "basic auth")
+	ui.Table([][]string{
+		{"Basic Auth", basicAuth(state)},
+		{"User", ui.Presence(user, "-")},
+		{"Password", ui.Presence(password, "-")},
+	}, nil)
+	if err != nil {
+		ui.Warning("Deploio has not created a user and password for this app")
+	}
+	return nil
+}
+
+func (e *env) setBasicAuth(on bool) error {
+	if err := e.setup(); err != nil {
+		return err
+	}
+	ref, err := e.resolveApp()
+	if err != nil {
+		return err
+	}
+	verb, done := "disable", "disabled"
+	if on {
+		verb, done = "enable", "enabled"
+	}
+	if e.dryRun {
+		ui.Info("Dry run: would " + verb + " basic auth for " + ui.Bold(ref.FullName()))
+		return nil
+	}
+	_, err = load("Updating app", func() (struct{}, error) {
+		return struct{}{}, e.client.UpdateApp(ref.Project, ref.Name, deploio.AppChange{BasicAuth: &on})
+	})
+	if err != nil {
+		return err
+	}
+	ui.Success("Basic auth " + done + " for " + ui.Bold(ref.FullName()))
+	if on {
+		ui.Info("Deploio creates the user and password. Run 'deploio apps basic-auth' to see them.")
+	}
+	return nil
+}
+
 // printReplicas shows what each replica uses right now.
 func (e *env) printReplicas(ref resolve.Ref) {
 	replicas, err := load("Reading usage", func() ([]deploio.Replica, error) {
@@ -200,6 +280,16 @@ func (e *env) printReplicas(ref resolve.Ref) {
 		ui.Line(fmt.Sprintf("    %s %s %5.1f%%  %s", ui.Dim("cpu"), ui.Meter(r.CPUPercent, 24), r.CPUPercent, ui.Dim(r.CPU)))
 		ui.Line(fmt.Sprintf("    %s %s %5.1f%%  %s", ui.Dim("mem"), ui.Meter(r.MemoryPercent, 24), r.MemoryPercent, ui.Dim(r.Memory)))
 	}
+}
+
+func basicAuth(value any) string {
+	switch value {
+	case true:
+		return "on"
+	case false:
+		return "off"
+	}
+	return "-"
 }
 
 // appState is the word shown for an app, like in the web cockpit.

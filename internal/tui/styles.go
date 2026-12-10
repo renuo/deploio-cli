@@ -10,7 +10,7 @@ var (
 	cBad    = lipgloss.AdaptiveColor{Light: "#DC2626", Dark: "#F87171"}
 	cWarn   = lipgloss.AdaptiveColor{Light: "#B45309", Dark: "#FBBF24"}
 	cInfo   = lipgloss.AdaptiveColor{Light: "#0369A1", Dark: "#38BDF8"}
-	cOnFill = lipgloss.Color("#FFFFFF")
+	cOnFill = lipgloss.AdaptiveColor{Light: "#FFFFFF", Dark: "#14161F"}
 
 	sAccent = lipgloss.NewStyle().Foreground(cAccent)
 	sMuted  = lipgloss.NewStyle().Foreground(cMuted)
