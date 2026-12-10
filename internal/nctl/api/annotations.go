@@ -1,0 +1,27 @@
+package api
+
+import (
+	meta "github.com/ninech/apis/meta/v1alpha1"
+	"github.com/renuo/deploio-cli/internal/nctl/cli"
+)
+
+const (
+	// ManagedByAnnotation is the annotation key marking objects that nctl created or updated.
+	ManagedByAnnotation = "app.kubernetes.io/managed-by"
+	// Name is the name of the CLI and the value of ManagedByAnnotation on objects managed by it.
+	Name = cli.Name
+	// RotateCredentialsAnnotation is the annotation key nctl sets to the time
+	// it reset the credentials of a resource.
+	// The controller resets the credentials whenever it is set to a value
+	// other than status.atProvider.lastCredentialsRotationAnnotationValue.
+	RotateCredentialsAnnotation = meta.RotateCredentialsAnnotation
+)
+
+// IsManagedBy reports whether the annotations mark an object as managed by nctl.
+func IsManagedBy(annotations map[string]string) bool {
+	if annotations == nil {
+		return false
+	}
+
+	return annotations[ManagedByAnnotation] == Name
+}

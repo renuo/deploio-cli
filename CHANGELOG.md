@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Rewrite in Go. deploio no longer runs nctl: it talks to the Nine API with code copied from nctl, and shares
+  the login with it
+- Replace the dashboard of `deploio tui` with a new one modeled on the Cockpit, with an Activity timeline of
+  builds and releases
+- Restyle the output of all commands and show CPU and memory per replica in `apps info`
+- Print log lines as time, source and text
+- Remove the unused `--org` option and `deploio rtui`
+- Install with `bin/setup`, which builds the binary; the gem is no longer published
+
 ## 0.4.1 - 2026-11-04
 
 - Remove the duplicate `homepage_uri` gem metadata that made `gem build` warn

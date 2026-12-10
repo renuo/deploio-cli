@@ -12,21 +12,17 @@ global_job_config:
   prologue:
     commands:
       - checkout --use-cache
-      - sem-version ruby $RUBY_VERSION -f
-      - cache restore gems-$RUBY_VERSION-$(checksum Gemfile.lock)
-      - bundle config set path 'vendor/bundle'
-      - bundle install -j 4
-      - cache store gems-$RUBY_VERSION-$(checksum Gemfile.lock) vendor/bundle
+      - sem-version go $(sed -n 's/^go //p' go.mod)
+      - cache restore go-$(checksum go.sum)
+      - go mod download
+      - cache store go-$(checksum go.sum) $(go env GOMODCACHE)
 
 blocks:
   - name: linter
     execution_time_limit:
-      minutes: 5
+      minutes: 10
     dependencies: []
     task:
-      env_vars:
-        - name: RUBY_VERSION
-          value: "3.4"
       jobs:
         - name: fastcheck
           commands:
@@ -38,13 +34,5 @@ blocks:
     task:
       jobs:
         - name: check
-          matrix:
-            - env_var: RUBY_VERSION
-              values: ["3.3", "3.4", "4.0"]
           commands:
             - bin/check
-promotions:
-  - name: release
-    pipeline_file: release.yml
-    auto_promote:
-      when: "result = 'passed' and tag =~ '^[0-9]+[.][0-9]+[.][0-9]+$'"

@@ -1,0 +1,122 @@
+package cli
+
+import (
+	apps "github.com/ninech/apis/apps/v1alpha1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"bytes"
+	"strings"
+	"testing"
+
+	"github.com/renuo/deploio-cli/internal/deploio"
+	"github.com/renuo/deploio-cli/internal/deploio/deploiotest"
+	"github.com/renuo/deploio-cli/internal/ui"
+)
+
+// run executes the CLI against the fake API of deploiotest.
+func run(t *testing.T, setup deploiotest.Setup, args ...string) (stdout, stderr string, err error) {
+	t.Helper()
+	var out, errOut bytes.Buffer
+	oldOut, oldErr, oldClient := ui.Out, ui.Err, newClient
+	ui.Out, ui.Err = &out, &errOut
+	client := deploiotest.New(t, setup)
+	newClient = func(dryRun bool) *deploio.Client {
+		client.DryRun = dryRun
+		return client
+	}
+	defer func() { ui.Out, ui.Err, newClient = oldOut, oldErr, oldClient }()
+
+	root, _ := newRoot()
+	root.SetArgs(args)
+	root.SetOut(&out)
+	root.SetErr(&errOut)
+	err = root.Execute()
+	return out.String(), errOut.String(), err
+}
+
+func shop() deploiotest.Setup {
+	app := &apps.Application{ObjectMeta: metav1.ObjectMeta{Name: "main", Namespace: "acme-shop"}}
+	app.Spec.ForProvider.Config.Size = "mini"
+	return deploiotest.Setup{Objects: append(deploiotest.Projects("acme-shop"), app)}
+}
+
+func TestOutputOfCommands(t *testing.T) {
+	cases := map[string][]string{
+		"shop-main":                      {"apps"},
+		"1 app":                          {"apps", "list", "-p", "shop"},
+		"No builds found":                {"builds", "list"},
+		"2 projects":                     {"projects"},
+		"No services found in project":   {"services", "-p", "shop"},
+		"No PostgreSQL databases found":  {"pg"},
+		"acme  current":                  {"orgs"},
+		"dev@acme.test  account":         {"whoami"},
+		"Dry run: would tag acme-shop":   {"projects", "tag", "shop", "web", "--dry-run"},
+		"Dry run: would switch":          {"orgs", "set", "other", "--dry-run"},
+		"Tagged acme-shop with web":      {"projects", "tag", "shop", "web"},
+		"Removed web from acme-shop":     {"projects", "untag", "shop", "web"},
+		"Switched to organization other": {"orgs", "set", "other"},
+	}
+	for want, args := range cases {
+		stdout, stderr, err := run(t, shop(), args...)
+		if err != nil {
+			t.Errorf("%v: %v (%s)", args, err, stderr)
+		}
+		if !strings.Contains(stdout, want) {
+			t.Errorf("%v: output does not contain %q:\n%s", args, want, stdout)
+		}
+	}
+}
+
+func TestOptionsThatNeedAProject(t *testing.T) {
+	_, stderr, err := run(t, shop(), "services", "--url")
+	if err == nil || !strings.Contains(stderr, "The --url option(s) require --project to be specified") {
+		t.Fatalf("err = %v, stderr = %q", err, stderr)
+	}
+}
+
+func TestTagNeedsATag(t *testing.T) {
+	_, stderr, err := run(t, shop(), "projects", "tag", "shop")
+	if err == nil || !strings.Contains(stderr, "No tag given") {
+		t.Fatalf("err = %v, stderr = %q", err, stderr)
+	}
+}
+
+func TestUnknownAppExplainsWhatToDo(t *testing.T) {
+	_, _, err := run(t, shop(), "logs", "--app", "shop-nope")
+	if err == nil || !strings.Contains(err.Error(), "App not found: 'shop-nope'") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestSizesAndTimes(t *testing.T) {
+	for bytes, want := range map[int64]string{512: "512 B", 2048: "2.0 KiB", 5 * 1024 * 1024 * 1024: "5.0 GiB"} {
+		if got := formatSize(bytes); got != want {
+			t.Errorf("formatSize(%d) = %q, want %q", bytes, got, want)
+		}
+	}
+	if got := formatTimestamp("2026-12-08T14:08:00Z"); got != "2026-12-08 14:08" {
+		t.Errorf("formatTimestamp = %q", got)
+	}
+	if got := formatTimestamp(""); got != "-" {
+		t.Errorf("formatTimestamp(\"\") = %q", got)
+	}
+}
+
+func TestConnectedApps(t *testing.T) {
+	app := func(name, value string) map[string]any {
+		return map[string]any{
+			"metadata": map[string]any{"name": name},
+			"spec": map[string]any{"forProvider": map[string]any{"config": map[string]any{
+				"env": []any{map[string]any{"name": "DATABASE_URL", "value": value}},
+			}}},
+		}
+	}
+	apps := []map[string]any{
+		app("main", "postgres://other:pw@db.example.com/shop"),
+		app("develop", "postgres://user:pw@elsewhere.example.com/shop"),
+	}
+	got := connectedApps(apps, "postgres://user:pw@db.example.com/shop")
+	if len(got) != 1 || got[0] != "main" {
+		t.Fatalf("connected = %v, want [main]", got)
+	}
+}
