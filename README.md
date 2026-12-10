@@ -95,6 +95,9 @@ PROJECTS
   deploio projects                List all projects
   deploio projects --chf          Show the estimated monthly price (CHF) of each project
   deploio projects --tag TAG      List projects with a tag
+  deploio projects --with-labels  List projects with their labels
+  deploio projects --group-by LABEL        Group projects by the value of a label
+  deploio projects --group-by LABEL --chf  Show the estimated monthly price (CHF) per label value
   deploio projects tag PROJECT TAG...    Add tags to a project
   deploio projects untag PROJECT TAG...  Remove tags from a project
 
@@ -170,6 +173,9 @@ deploio projects --chf
 deploio projects tag myproject internal team=web
 deploio projects --tag internal
 deploio projects untag myproject internal
+deploio projects --with-labels
+deploio projects --group-by team
+deploio projects --group-by team --chf
 
 deploio services -p myproject --url --connected-apps
 

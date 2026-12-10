@@ -67,6 +67,38 @@ func TestOutputOfCommands(t *testing.T) {
 	}
 }
 
+func TestProjectLabels(t *testing.T) {
+	setup := shop()
+	setup.Objects = append(setup.Objects, deploiotest.TaggedProject("acme-blog", map[string]string{"team": "web"}))
+
+	cases := []struct {
+		args    []string
+		want    []string
+		without []string
+	}{
+		{[]string{"projects"}, []string{"acme-blog"}, []string{"LABELS", "team=web"}},
+		{[]string{"projects", "--with-labels"}, []string{"LABELS", "team=web"}, nil},
+		{[]string{"projects", "--group-by", "team"}, []string{"TEAM", "web", "(none)", "acme-shop"}, []string{"PRICE", "CHF"}},
+		{[]string{"projects", "--group-by", "team", "--chf"}, []string{"TEAM", "PRICE", "Subtotal", "Grand Total"}, []string{"acme-blog"}},
+	}
+	for _, c := range cases {
+		stdout, stderr, err := run(t, setup, c.args...)
+		if err != nil {
+			t.Errorf("%v: %v (%s)", c.args, err, stderr)
+		}
+		for _, want := range c.want {
+			if !strings.Contains(stdout, want) {
+				t.Errorf("%v: output does not contain %q:\n%s", c.args, want, stdout)
+			}
+		}
+		for _, without := range c.without {
+			if strings.Contains(stdout, without) {
+				t.Errorf("%v: output contains %q:\n%s", c.args, without, stdout)
+			}
+		}
+	}
+}
+
 func TestOptionsThatNeedAProject(t *testing.T) {
 	_, stderr, err := run(t, shop(), "services", "--url")
 	if err == nil || !strings.Contains(stderr, "The --url option(s) require --project to be specified") {

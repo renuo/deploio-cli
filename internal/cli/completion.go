@@ -93,6 +93,25 @@ func completeProjects(*cobra.Command, []string, string) ([]string, cobra.ShellCo
 	return completions(names)
 }
 
+// completeLabels suggests the label keys used on projects.
+func completeLabels(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) {
+	projects, err := quietClient().GetProjects("")
+	if err != nil {
+		return nil, cobra.ShellCompDirectiveNoFileComp
+	}
+	seen := map[string]bool{}
+	var keys []string
+	for _, project := range projects {
+		for key := range deploio.Map(project, "metadata", "labels") {
+			if !strings.HasPrefix(key, "nine.ch/") && !seen[key] {
+				seen[key] = true
+				keys = append(keys, key)
+			}
+		}
+	}
+	return completions(keys)
+}
+
 func completeOrgs(_ *cobra.Command, args []string, _ string) ([]string, cobra.ShellCompDirective) {
 	if len(args) > 0 {
 		return nil, cobra.ShellCompDirectiveNoFileComp

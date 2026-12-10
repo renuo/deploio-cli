@@ -9,6 +9,8 @@
 - Restyle the output of all commands and show CPU and memory per replica in `apps info`
 - Print log lines as time, source and text
 - Remove the unused `--org` option and `deploio rtui`
+- Add `--group-by LABEL` to `deploio projects`, to group projects by a label, and with `--chf` to show the price
+  per label value. Labels are now only listed with `--with-labels`
 - Install with `brew install renuo/tap/deploio` or `mise use -g github:renuo/deploio-cli`; releases are built
   with GoReleaser and the gem is no longer published
 

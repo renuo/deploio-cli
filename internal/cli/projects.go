@@ -14,18 +14,20 @@ import (
 )
 
 func newProjects(e *env) *cobra.Command {
-	var chf bool
-	var tag string
+	var options projectList
 
 	list := &cobra.Command{
 		Use:   "list",
 		Short: "List all projects",
 		Args:  cobra.NoArgs,
-		RunE:  func(*cobra.Command, []string) error { return e.listProjects(chf, tag) },
+		RunE:  func(*cobra.Command, []string) error { return e.listProjects(options) },
 	}
 	cmd := group("projects", "Project management commands", list, func(c *cobra.Command) {
-		c.Flags().BoolVar(&chf, "chf", false, "Show estimated total price (CHF) for each project with breakdown")
-		c.Flags().StringVar(&tag, "tag", "", "Only show projects with this tag")
+		c.Flags().BoolVar(&options.chf, "chf", false, "Show estimated total price (CHF) for each project with breakdown")
+		c.Flags().StringVar(&options.tag, "tag", "", "Only show projects with this tag")
+		c.Flags().StringVar(&options.groupBy, "group-by", "", "Group projects by the value of a label (with --chf: price per group)")
+		c.Flags().BoolVar(&options.withLabels, "with-labels", false, "Show the labels of each project")
+		_ = c.RegisterFlagCompletionFunc("group-by", completeLabels)
 	})
 	cmd.PersistentFlags().BoolVar(&e.json, "json", false, "Output as JSON")
 
@@ -86,11 +88,18 @@ func (e *env) updateTags(args []string, update func(string, []string) error) err
 	return update(e.resolveProject(args[0]), args[1:])
 }
 
-func (e *env) listProjects(chf bool, tag string) error {
+type projectList struct {
+	chf        bool
+	tag        string
+	groupBy    string
+	withLabels bool
+}
+
+func (e *env) listProjects(options projectList) error {
 	if err := e.setup(); err != nil {
 		return err
 	}
-	projects, err := load("Loading projects", func() ([]deploio.Obj, error) { return e.client.GetProjects(tag) })
+	projects, err := load("Loading projects", func() ([]deploio.Obj, error) { return e.client.GetProjects(options.tag) })
 	if err != nil {
 		return err
 	}
@@ -101,10 +110,20 @@ func (e *env) listProjects(chf bool, tag string) error {
 		ui.Warning("No projects found")
 		return nil
 	}
-	if chf {
+	switch {
+	case options.groupBy != "" && options.chf:
+		return e.pricesByLabel(projects, options.groupBy)
+	case options.groupBy != "":
+		projectsByLabel(projects, options.groupBy)
+		return nil
+	case options.chf:
 		return e.projectsWithPrices(projects)
 	}
 
+	headers := []string{"PROJECT", "DISPLAY NAME", "ORGANIZATION"}
+	if options.withLabels {
+		headers = append(headers, "LABELS")
+	}
 	org := e.client.CurrentOrg()
 	rows := make([][]string, len(projects))
 	for i, project := range projects {
@@ -117,24 +136,132 @@ func (e *env) listProjects(chf bool, tag string) error {
 			ui.Presence(deploio.Str(project, "metadata", "name"), "-"),
 			projectDisplayName(project),
 			ui.Dim(organization),
-			ui.Accent(strings.Join(deploio.ProjectTags(project), ", ")),
+		}
+		if options.withLabels {
+			rows[i] = append(rows[i], ui.Accent(strings.Join(deploio.ProjectTags(project), ", ")))
 		}
 	}
-	ui.Table(rows, []string{"PROJECT", "DISPLAY NAME", "ORGANIZATION", "TAGS"})
+	ui.Table(rows, headers)
 	ui.Footer(plural(len(projects), "project"))
 	return nil
 }
 
-// projectDisplayName falls back to the project name without its
-// organization prefix, e.g. "n10518-mytextur" -> "mytextur".
-func projectDisplayName(project deploio.Obj) string {
-	if name := deploio.Str(project, "spec", "displayName"); name != "" {
-		return name
-	}
-	return strings.TrimPrefix(deploio.Str(project, "metadata", "name"), deploio.Str(project, "metadata", "namespace")+"-")
+const noLabel = "(none)"
+
+func labelValue(project deploio.Obj, label string) string {
+	return ui.Presence(deploio.Str(deploio.Map(project, "metadata", "labels"), label), noLabel)
 }
 
-func (e *env) projectsWithPrices(projects []deploio.Obj) error {
+func projectsByLabel(projects []deploio.Obj, label string) {
+	names := map[string][]string{}
+	for _, project := range projects {
+		value := labelValue(project, label)
+		names[value] = append(names[value], deploio.Str(project, "metadata", "name"))
+	}
+	values := make([]string, 0, len(names))
+	for value := range names {
+		values = append(values, value)
+	}
+	sort.Strings(values)
+
+	groups := make([][][]string, len(values))
+	for i, value := range values {
+		sort.Strings(names[value])
+		for _, name := range names[value] {
+			groups[i] = append(groups[i], []string{ui.Accent(value), name})
+		}
+	}
+	ui.GroupedTable(groups, []string{strings.ToUpper(label), "PROJECT"})
+	ui.Footer(plural(len(projects), "project"), plural(len(values), "value"))
+}
+
+func (e *env) pricesByLabel(projects []deploio.Obj, label string) error {
+	priced, err := e.loadPriced()
+	if err != nil {
+		return err
+	}
+
+	type line struct {
+		name  string
+		total float64
+	}
+	lines := map[string][]line{}
+	subtotals := map[string]float64{}
+	var grandTotal float64
+	count := 0
+	for _, project := range projects {
+		name := deploio.Str(project, "metadata", "name")
+		if len(priced.apps[name]) == 0 && len(priced.services[name]) == 0 {
+			continue
+		}
+		total := priced.total(name)
+		value := labelValue(project, label)
+		lines[value] = append(lines[value], line{name, total})
+		subtotals[value] += total
+		grandTotal += total
+		count++
+	}
+	if count == 0 {
+		ui.Warning("No apps or services found")
+		return nil
+	}
+
+	values := make([]string, 0, len(lines))
+	for value := range lines {
+		values = append(values, value)
+	}
+	sort.Slice(values, func(i, j int) bool {
+		if subtotals[values[i]] != subtotals[values[j]] {
+			return subtotals[values[i]] > subtotals[values[j]]
+		}
+		return values[i] < values[j]
+	})
+
+	groups := make([][][]string, len(values))
+	for i, value := range values {
+		sort.Slice(lines[value], func(a, b int) bool { return lines[value][a].name < lines[value][b].name })
+		for _, l := range lines[value] {
+			groups[i] = append(groups[i], []string{ui.Accent(value), l.name, monthlyPrice(l.total)})
+		}
+		groups[i] = append(groups[i], []string{"", ui.Bold("Subtotal"), ui.Bold(monthlyPrice(subtotals[value]))})
+	}
+	ui.GroupedTable(groups, []string{strings.ToUpper(label), "PROJECT", "PRICE"})
+	ui.Line("")
+	ui.Line(ui.Bold("Grand Total: ") + ui.Accent(ui.Bold("CHF "+prices.Number(grandTotal)+"/mo")))
+	ui.Footer(plural(count, "project"), plural(len(values), "value"))
+	return nil
+}
+
+func monthlyPrice(value float64) string {
+	if value > 0 {
+		return "CHF " + prices.Number(value) + "/mo"
+	}
+	return "-"
+}
+
+type pricedResources struct {
+	list         *prices.List
+	apps         map[string][]deploio.Obj
+	services     map[string][]deploio.Obj
+	appCount     int
+	serviceCount int
+}
+
+func (p *pricedResources) total(project string) float64 {
+	var total float64
+	for _, app := range p.apps[project] {
+		cost, _ := p.list.ForApp(app)
+		total += cost
+	}
+	for _, service := range p.services[project] {
+		cost, _ := p.list.ForService(deploio.Str(service, "_type"), service)
+		total += cost
+	}
+	return total
+}
+
+// loadPriced loads the price list and all apps and services, by project.
+func (e *env) loadPriced() (*pricedResources, error) {
 	var (
 		list     *prices.List
 		apps     []deploio.Obj
@@ -148,7 +275,7 @@ func (e *env) projectsWithPrices(projects []deploio.Obj) error {
 	go func() { defer wg.Done(); services = e.client.GetAllServices("") }()
 	ui.Spin("Loading apps, services and prices", wg.Wait)
 	if appsErr != nil {
-		return appsErr
+		return nil, appsErr
 	}
 
 	byProject := func(items []deploio.Obj) map[string][]deploio.Obj {
@@ -159,14 +286,26 @@ func (e *env) projectsWithPrices(projects []deploio.Obj) error {
 		}
 		return grouped
 	}
-	appsByProject, servicesByProject := byProject(apps), byProject(services)
-	name := func(o deploio.Obj) string { return deploio.Str(o, "metadata", "name") }
-	price := func(value float64) string {
-		if value > 0 {
-			return "CHF " + prices.Number(value) + "/mo"
-		}
-		return "-"
+	return &pricedResources{list, byProject(apps), byProject(services), len(apps), len(services)}, nil
+}
+
+// projectDisplayName falls back to the project name without its
+// organization prefix, e.g. "n10518-mytextur" -> "mytextur".
+func projectDisplayName(project deploio.Obj) string {
+	if name := deploio.Str(project, "spec", "displayName"); name != "" {
+		return name
 	}
+	return strings.TrimPrefix(deploio.Str(project, "metadata", "name"), deploio.Str(project, "metadata", "namespace")+"-")
+}
+
+func (e *env) projectsWithPrices(projects []deploio.Obj) error {
+	priced, err := e.loadPriced()
+	if err != nil {
+		return err
+	}
+	list, appsByProject, servicesByProject := priced.list, priced.apps, priced.services
+	name := func(o deploio.Obj) string { return deploio.Str(o, "metadata", "name") }
+	price := monthlyPrice
 
 	sort.SliceStable(projects, func(i, j int) bool { return name(projects[i]) < name(projects[j]) })
 
@@ -218,7 +357,7 @@ func (e *env) projectsWithPrices(projects []deploio.Obj) error {
 	ui.GroupedTable(groups, []string{"PROJECT", "NAME", "TYPE", "SIZE", "PRICE"})
 	ui.Line("")
 	ui.Line(ui.Bold("Grand Total: ") + ui.Accent(ui.Bold("CHF "+prices.Number(grandTotal)+"/mo")))
-	ui.Footer(plural(len(groups), "project"), plural(len(apps), "app"), plural(len(services), "service"))
+	ui.Footer(plural(len(groups), "project"), plural(priced.appCount, "app"), plural(priced.serviceCount, "service"))
 	return nil
 }
 
