@@ -9,7 +9,8 @@
 - Restyle the output of all commands and show CPU and memory per replica in `apps info`
 - Print log lines as time, source and text
 - Remove the unused `--org` option and `deploio rtui`
-- Install with `bin/setup`, which builds the binary; the gem is no longer published
+- Install with `brew install renuo/tap/deploio` or `mise use -g github:renuo/deploio-cli`; releases are built
+  with GoReleaser and the gem is no longer published
 
 ## 0.4.1 - 2026-11-04
 

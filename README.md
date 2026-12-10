@@ -5,26 +5,33 @@ A CLI for [Deploio](https://www.deplo.io/) with simple commands and a dashboard.
 It talks to the Nine API directly. It does not need [`nctl`](https://github.com/ninech/nctl), but it shares the login
 with it: both use the same kubeconfig.
 
-## Requirements
+## Installation
 
-- Go 1.27+ to build (older Go versions download the right toolchain on their own)
+With [Homebrew](https://brew.sh) (macOS and Linux):
+
+```bash
+brew install renuo/tap/deploio
+```
+
+With [mise](https://mise.jdx.dev):
+
+```bash
+mise use -g github:renuo/deploio-cli
+```
+
+Both install a single `deploio` binary from the [GitHub releases](https://github.com/renuo/deploio-cli/releases).
+Update with `brew upgrade deploio` or `mise up`. You don't need Go or nctl.
+
+To have the short name `depl` too, add `alias depl=deploio` to your shell rc file.
+
+Optional tools:
+
 - [rclone](https://rclone.org/) (`brew install rclone`), only for backups of economy-tier databases
 - `ssh` and `rsync`, only for backups of dedicated databases
 
-## Installation
-
-```bash
-git clone https://github.com/renuo/deploio-cli.git
-cd deploio-cli
-bin/setup
-```
-
-`bin/setup` builds `deploio` into `~/.local/bin` (change it with `INSTALL_DIR`) and adds `depl` as a short name.
-Run it again after pulling changes.
-
 ## Shell Completion
 
-Add the line for your shell to its rc file:
+Homebrew sets up completion for zsh, bash and fish on its own. With mise, add the line for your shell to its rc file:
 
 ```bash
 # ~/.zshrc
@@ -203,17 +210,30 @@ Tests run against a fake API (`internal/deploio/deploiotest`), never the real on
 commit and what we changed. To see what changed in nctl since then and what is worth taking over, use the Claude
 skill `nctl-sync`. The copied code is licensed under Apache-2.0, see `internal/nctl/LICENSE`.
 
-### Release
+### Run from source
 
-Set the version at build time:
+You need Go 1.27+ (older Go versions download the right toolchain on their own).
 
 ```bash
-go build -ldflags="-s -w -X github.com/renuo/deploio-cli/internal/version.Version=1.2.3" -o dist/deploio ./cmd/deploio
+git clone https://github.com/renuo/deploio-cli.git
+cd deploio-cli
+bin/setup
 ```
+
+`bin/setup` builds `deploio` into `~/.local/bin` (change it with `INSTALL_DIR`) and adds `depl` as a short name.
+
+### Release
+
+1. Set the version in `internal/version/version.go` and add a `## <version>` section to `CHANGELOG.md`.
+2. Commit, then tag and push: `git tag 1.2.3 && git push origin main 1.2.3`.
+
+Semaphore runs the checks, then [GoReleaser](https://goreleaser.com) (`.goreleaser.yaml`) builds the binaries for macOS
+and Linux, creates the GitHub release and updates the cask in [renuo/homebrew-tap](https://github.com/renuo/homebrew-tap).
+mise picks up the new release on its own. Try the build locally with `goreleaser release --snapshot --clean`.
 
 ## License
 
-MIT
+MIT, see `LICENSE`.
 
 ## Copyright
 

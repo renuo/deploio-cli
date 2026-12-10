@@ -36,3 +36,9 @@ blocks:
         - name: check
           commands:
             - bin/check
+
+promotions:
+  - name: release
+    pipeline_file: release.yml
+    auto_promote:
+      when: "result = 'passed' and tag =~ '^[0-9]+[.][0-9]+[.][0-9]+$'"

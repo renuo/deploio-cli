@@ -1,0 +1,51 @@
+version: 2
+
+project_name: deploio
+
+builds:
+  - main: ./cmd/deploio
+    binary: deploio
+    env:
+      - CGO_ENABLED=0
+    goos: [darwin, linux]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags:
+      - -s -w -X github.com/renuo/deploio-cli/internal/version.Version={{ .Version }}
+
+archives:
+  - name_template: "{{ .ProjectName }}_{{ .Os }}_{{ .Arch }}"
+    files: [README.md, CHANGELOG.md, LICENSE]
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  disable: true
+
+release:
+  github:
+    owner: renuo
+    name: deploio-cli
+
+homebrew_casks:
+  - name: deploio
+    description: CLI and dashboard for Deploio
+    homepage: https://github.com/renuo/deploio-cli
+    license: MIT
+    binaries: [deploio]
+    generate_completions_from_executable:
+      args: [completion]
+    repository:
+      owner: renuo
+      name: homebrew-tap
+      token: "{{ .Env.GITHUB_TOKEN }}"
+    directory: Casks
+    commit_msg_template: "Update deploio to {{ .Tag }}"
+    hooks:
+      post:
+        # The binary is not signed by Apple; without this macOS refuses to run it.
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/deploio"]
+          end
