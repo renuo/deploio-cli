@@ -1,4 +1,4 @@
-# deploio-cli (deploio / depl)
+# deploio-cli
 
 A CLI for [Deploio](https://www.deplo.io/) with simple commands and a dashboard.
 
@@ -21,8 +21,6 @@ mise use -g github:renuo/deploio-cli
 
 Both install a single `deploio` binary from the [GitHub releases](https://github.com/renuo/deploio-cli/releases).
 Update with `brew upgrade deploio` or `mise up`. You don't need Go or nctl.
-
-To have the short name `depl` too, add `alias depl=deploio` to your shell rc file.
 
 Optional tools:
 
