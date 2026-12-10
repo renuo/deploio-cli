@@ -9,13 +9,23 @@ auto_cancel:
     when: "true"
 
 global_job_config:
+  env_vars:
+    - name: GOMODCACHE
+      value: /home/semaphore/go-cache/mod
+    - name: GOCACHE
+      value: /home/semaphore/go-cache/build
   prologue:
     commands:
       - checkout --use-cache
       - sem-version go $(sed -n 's/^go //p' go.mod)
-      - cache restore go-$(checksum go.sum)
-      - go mod download
-      - cache store go-$(checksum go.sum) $(go env GOMODCACHE)
+      # The cache holds the modules and what the compiler built from them. Without an exact match the
+      # newest cache of the job is used, so a change of go.sum only builds what changed.
+      - export GO_CACHE_KEY=go-$SEMAPHORE_JOB_NAME-$(checksum go.sum)
+      - cache restore $GO_CACHE_KEY,go-$SEMAPHORE_JOB_NAME-
+  epilogue:
+    on_pass:
+      commands:
+        - cache store $GO_CACHE_KEY /home/semaphore/go-cache
 
 blocks:
   - name: linter

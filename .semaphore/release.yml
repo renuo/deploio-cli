@@ -10,11 +10,26 @@ blocks:
     task:
       secrets:
         - name: deploio-cli-release
+      env_vars:
+        - name: GORELEASER_VERSION
+          value: v2.20.5
+        - name: GOMODCACHE
+          value: /home/semaphore/go-cache/mod
+        - name: GOCACHE
+          value: /home/semaphore/go-cache/build
+        - name: GOBIN
+          value: /home/semaphore/go-bin
       jobs:
         - name: goreleaser
           commands:
             - checkout
-            - sem-version go $(sed -n 's/^go //p' go.mod)
-            - go install github.com/goreleaser/goreleaser/v2@v2.20.5
             - grep -q "^## $SEMAPHORE_GIT_TAG_NAME" CHANGELOG.md
-            - $(go env GOPATH)/bin/goreleaser release --clean
+            - sem-version go $(sed -n 's/^go //p' go.mod)
+            # Building GoReleaser and the four binaries from nothing takes about ten minutes, so both are cached.
+            - export GO_CACHE_KEY=go-release-$(checksum go.sum)
+            - cache restore $GO_CACHE_KEY,go-release-
+            - cache restore goreleaser-$GORELEASER_VERSION
+            - test -x $GOBIN/goreleaser || go install github.com/goreleaser/goreleaser/v2@$GORELEASER_VERSION
+            - cache store goreleaser-$GORELEASER_VERSION $GOBIN
+            - $GOBIN/goreleaser release --clean
+            - cache store $GO_CACHE_KEY /home/semaphore/go-cache
