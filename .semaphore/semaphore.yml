@@ -2,7 +2,7 @@ version: "v1.0"
 name: deploio-cli
 agent:
   machine:
-    type: f1-standard-2
+    type: f1-standard-8
     os_image: ubuntu2404
 auto_cancel:
   running:
