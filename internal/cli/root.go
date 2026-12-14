@@ -205,6 +205,7 @@ func newRoot() (*cobra.Command, *env) {
 		newDatabase(e, mysql),
 		newLogs(e),
 		newExec(e),
+		newDBConsole(e),
 		&cobra.Command{
 			Use:   "tui",
 			Short: "Launch interactive TUI dashboard",
