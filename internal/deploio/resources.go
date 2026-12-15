@@ -281,6 +281,15 @@ func AppURL(app Obj) string {
 	return Str(atProvider, "defaultURL")
 }
 
+func AppEnv(app Obj, name string) string {
+	for _, variable := range List(app, "spec", "forProvider", "config", "env") {
+		if Str(variable, "name") == name {
+			return Str(variable, "value")
+		}
+	}
+	return ""
+}
+
 // GetApp returns an empty Obj when the app does not exist.
 func (c *Client) GetApp(project, app string) (Obj, error) {
 	obj, err := c.get("apps", project, app)

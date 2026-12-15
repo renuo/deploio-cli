@@ -7,6 +7,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"bytes"
+	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -142,5 +145,63 @@ func TestSizesAndTimes(t *testing.T) {
 	}
 	if got := formatTimestamp(""); got != "-" {
 		t.Errorf("formatTimestamp(\"\") = %q", got)
+	}
+}
+
+func shopWithDatabase(url string) deploiotest.Setup {
+	setup := shop()
+	for _, object := range setup.Objects {
+		if app, ok := object.(*apps.Application); ok {
+			app.Spec.ForProvider.Config.Env = apps.EnvVars{{Name: "DATABASE_URL", Value: url}}
+		}
+	}
+	return setup
+}
+
+func TestDBConsole(t *testing.T) {
+	bin := t.TempDir()
+	script := "#!/bin/sh\necho \"$PGPASSWORD $*\" > \"" + bin + "/call\"\nexit 3\n"
+	if err := os.WriteFile(filepath.Join(bin, "psql"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":/bin:/usr/bin")
+	server, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	address := server.Addr().String()
+	setup := shopWithDatabase("postgres://main:s3cret@" + address + "/main?pool=5")
+
+	stdout, _, err := run(t, setup, "dbconsole", "-a", "shop-main", "--local", "--dry-run")
+	if want := "Dry run: would open " + address + "/main of acme-shop-main in psql"; err != nil || !strings.Contains(stdout, want) {
+		t.Errorf("dry run: %v\n%s", err, stdout)
+	}
+	if _, err := os.Stat(filepath.Join(bin, "call")); err == nil {
+		t.Error("the dry run started psql")
+	}
+
+	_, _, err = run(t, setup, "dbconsole", "--app", "shop-main", "--local", "--", "-c", "select 1")
+	if code, ok := err.(deploio.ExitCode); !ok || code != 3 {
+		t.Errorf("err = %v, want the exit code of psql", err)
+	}
+	call, _ := os.ReadFile(filepath.Join(bin, "call"))
+	if want := "s3cret --dbname=postgresql://main@" + address + "/main?sslmode=require -c select 1\n"; string(call) != want {
+		t.Errorf("psql call = %q, want %q", call, want)
+	}
+}
+
+func TestDBConsoleErrors(t *testing.T) {
+	stdout, _, err := run(t, shop(), "dbconsole", "-a", "shop-main", "--dry-run", "--", "--db", "animals")
+	if want := "Dry run: would run bin/rails dbconsole --include-password --db animals in acme-shop-main"; err != nil || !strings.Contains(stdout, want) {
+		t.Errorf("dry run: %v\n%s", err, stdout)
+	}
+	_, stderr, err := run(t, shop(), "dbconsole", "-a", "shop-main", "--local")
+	if err == nil || !strings.Contains(stderr, "No DATABASE_URL found in the env variables of acme-shop-main") {
+		t.Errorf("err = %v, stderr = %q", err, stderr)
+	}
+	_, _, err = run(t, shop(), "dbconsole", "shop-main")
+	if err == nil || !strings.Contains(err.Error(), "Unexpected argument 'shop-main'") {
+		t.Errorf("err = %v", err)
 	}
 }
