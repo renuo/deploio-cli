@@ -26,6 +26,7 @@ Optional tools:
 
 - [rclone](https://rclone.org/) (`brew install rclone`), only for backups of economy-tier databases
 - `ssh` and `rsync`, only for backups of dedicated databases
+- `psql` (`brew install postgresql`) or `mysql` (`brew install mysql`), only for `deploio dbconsole --local`
 
 ## Shell Completion
 
@@ -129,7 +130,8 @@ LOGS AND COMMANDS
   deploio logs -a APP --tail      Stream logs
   deploio logs -a APP -n 200      Show the last 200 lines
   deploio exec -a APP -- CMD      Run a command in the app (alias: run)
-  deploio dbconsole -a APP        Open the database of the app with rails dbconsole
+  deploio dbconsole -a APP        Open the database of the app with rails dbconsole, inside the app
+  deploio dbconsole -a APP --local  Open the database with psql or mysql on this machine
 
 DASHBOARD
   deploio tui                     Open the dashboard
@@ -149,7 +151,10 @@ Lists show a summary line with counts, details are split in sections, and states
 no color and no spinner.
 
 `deploio dbconsole` runs `rails dbconsole` inside the app, like `deploio exec`, so the database is always reachable.
-It only works for Rails apps. Options after `--` go to `rails dbconsole`, for example `-- --db animals`.
+Options after `--` go to `rails dbconsole`, for example `-- --db animals`. With `--local` it runs `psql` or `mysql` on
+your machine instead and connects to the `DATABASE_URL` of the app. That works for any app and lets you pipe dumps,
+but your machine must reach the database: a dedicated database only accepts connections from its allowed CIDRs
+(`deploio pg info NAME` lists them). Options after `--` then go to `psql` or `mysql`.
 
 ## Dashboard
 
@@ -209,6 +214,7 @@ deploio services -p myproject --url --connected-apps
 deploio logs -a myproject-staging --tail
 deploio exec -a myproject-staging -- rails console
 deploio dbconsole -a myproject-staging
+deploio dbconsole -a myproject-staging --local -- -c 'select count(*) from users'
 
 deploio pg backups download myproject-main
 ```
@@ -226,6 +232,7 @@ The code is in `internal/`:
 | `deploio/` | Reads and changes Deploio resources through the Nine API |
 | `ui/` | Shared output: tables, details, messages, spinner |
 | `nctl/` | Code copied from nctl: API client, login, kubeconfig, log client |
+| `dbconsole/` | Opens the database of an app in `psql` or `mysql` on this machine |
 | `backup/`, `rclone/`, `prices/`, `cache/`, `resolve/` | Backups, prices, caching and name lookups |
 
 ```bash
