@@ -22,6 +22,15 @@ mise use -g github:renuo/deploio-cli
 Both install a single `deploio` binary from the [GitHub releases](https://github.com/renuo/deploio-cli/releases).
 Update with `brew upgrade deploio` or `mise up`. You don't need Go or nctl.
 
+On Arch Linux, from the [AUR](https://aur.archlinux.org/packages/deploio-cli) (x86_64), for example with
+[paru](https://github.com/Morganamilo/paru):
+
+```bash
+paru -S deploio-cli
+```
+
+The AUR package builds `deploio` from source. Update it with `paru -Syu`.
+
 Optional tools:
 
 - [rclone](https://rclone.org/) (`brew install rclone`), only for backups of economy-tier databases
@@ -30,7 +39,8 @@ Optional tools:
 
 ## Shell Completion
 
-Homebrew sets up completion for zsh, bash and fish on its own. With mise, add the line for your shell to its rc file:
+Homebrew and the AUR package set up completion for zsh, bash and fish on their own. With mise, add the line for your
+shell to its rc file:
 
 ```bash
 # ~/.zshrc
